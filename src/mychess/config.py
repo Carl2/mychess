@@ -29,7 +29,7 @@ class NatsConfig:
 class LlmProfile:
     base_url: str = "https://api.deepseek.com/v1"
     api_key_env: str = "DEEPSEEK_API_KEY"
-    model: str = "deepseek-chat"
+    model: str = "deepseek-flash"
 
     def api_key(self, env: Mapping[str, str] | None = None) -> str | None:
         return (env if env is not None else os.environ).get(self.api_key_env)

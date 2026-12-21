@@ -10,7 +10,7 @@ stream = "MYCHESS"
 [llm]
 base_url = "https://api.deepseek.com/v1"
 api_key_env = "DEEPSEEK_API_KEY"   # NAME of the env var holding the key, never the key
-model = "deepseek-chat"
+model = "deepseek-flash"
 
 [llm.profiles.local]
 base_url = "http://localhost:11434/v1"
