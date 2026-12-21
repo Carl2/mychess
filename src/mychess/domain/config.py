@@ -3,7 +3,7 @@ from __future__ import annotations
 import random
 from dataclasses import dataclass
 
-from ..result import Err, Ok, Result
+from ..maybe import Just, Maybe, Nothing, get
 
 PRESETS_SECONDS: dict[str, int | None] = {
     "3m": 180, "10m": 600, "1h": 3600, "unlimited": None,
@@ -26,14 +26,14 @@ class GameConfig:
         return self.base_seconds is None
 
 
-def make_config(preset="10m", increment=0, side="white") -> Result:
+def make_config(preset="10m", increment=0, side="white") -> Maybe:
     if preset not in PRESETS_SECONDS:
-        return Err(f"unknown time preset: {preset}")
+        return Nothing
     if side not in SIDES:
-        return Err(f"unknown side: {side}")
+        return Nothing
     if not isinstance(increment, int) or increment < 0:
-        return Err("increment must be a non-negative integer")
-    return Ok(GameConfig(preset, increment, side))
+        return Nothing
+    return Just(GameConfig(preset, increment, side))
 
 
 def resolve_side(side: str, rng: random.Random | None = None) -> str:

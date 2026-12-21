@@ -12,10 +12,9 @@ base_url = "https://api.deepseek.com/v1"
 api_key_env = "DEEPSEEK_API_KEY"   # NAME of the env var holding the key, never the key
 model = "deepseek-flash"
 
-[llm.profiles.local]
-base_url = "http://localhost:11434/v1"
-api_key_env = "LOCAL_LLM_KEY"
-model = "llama3"
+[llm.profiles.local]   # llama-server (llama.cpp), no key needed
+base_url = "http://localhost:8080/v1"
+model = "Qwen3.8-27B"
 
 [commentator]
 enabled = true
