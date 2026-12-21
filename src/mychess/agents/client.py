@@ -35,10 +35,32 @@ class Api:
         return self._call("POST", f"/games/{gid}/comments", json={"ply": ply, "text": text, "final": final})
 
 
-async def ws_events(base_url: str, gid: str) -> AsyncIterator[dict]:
-    """Live events of a game; ends when the socket closes."""
+async def ws_events(base_url: str, gid: str, retry_for: float = 120.0,
+                    delay: float = 1.0) -> AsyncIterator[dict]:
+    """Live events of a game. Reconnects when the socket drops (e.g. the app
+    restarts); after a reconnect a synthetic {"type": "status", "status":
+    "reconnected"} is yielded so consumers re-read the game state. Ends when the
+    server stays unreachable for `retry_for` seconds."""
+    import asyncio
+    import time
     import websockets
     url = base_url.rstrip("/").replace("http", "ws", 1) + f"/ws/games/{gid}"
-    async with websockets.connect(url) as ws:
-        async for raw in ws:
-            yield json.loads(raw)
+    down_since, first = None, True
+    while True:
+        try:
+            async with websockets.connect(url) as ws:
+                down_since = None
+                if not first:
+                    yield {"type": "status", "status": "reconnected"}
+                first = False
+                async for raw in ws:
+                    yield json.loads(raw)
+        except websockets.ConnectionClosed as e:
+            if e.rcvd is not None and e.rcvd.code == 4404:  # unknown / deleted game
+                return
+        except (OSError, websockets.WebSocketException):
+            pass
+        down_since = down_since or time.monotonic()
+        if time.monotonic() - down_since > retry_for:
+            return
+        await asyncio.sleep(delay)

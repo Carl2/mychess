@@ -4,6 +4,9 @@
 .sq.sel{outline:4px solid #3b82f6;outline-offset:-4px}
 .sq.last{box-shadow:inset 0 0 0 100px rgba(250,230,60,.4)}
 .sq.tgt::after{content:"";position:absolute;width:30%;height:30%;border-radius:50%;background:rgba(0,120,0,.5)}
+.co{position:absolute;font-style:normal;font-size:.7rem;font-weight:700;line-height:1;pointer-events:none}
+.co.rk{top:3px;left:3px}.co.fl{bottom:3px;right:3px}
+.sq.l .co{color:#b58863}.sq.d .co{color:#f0d9b5}
 .pw{color:#fff;text-shadow:0 0 2px #000,0 0 2px #000,0 0 2px #000}
 .pb{color:#111}
 .clock{font-family:monospace;font-size:1.5rem}

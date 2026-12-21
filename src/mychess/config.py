@@ -30,6 +30,7 @@ class LlmProfile:
     base_url: str = "https://api.deepseek.com/v1"
     api_key_env: str = ""  # optional: empty = no key (e.g. local llama-server)
     model: str = "deepseek-flash"
+    disable_thinking: bool = False  # send {"thinking": {"type": "disabled"}} (DeepSeek)
 
     def api_key(self, env: Mapping[str, str] | None = None) -> str | None:
         if not self.api_key_env:
@@ -40,6 +41,7 @@ class LlmProfile:
 @dataclass(frozen=True)
 class LlmConfig(LlmProfile):
     api_key_env: str = "DEEPSEEK_API_KEY"
+    disable_thinking: bool = True  # DeepSeek's default thinking mode can take minutes per move
     profiles: dict[str, LlmProfile] = field(default_factory=dict)
 
 

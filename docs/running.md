@@ -83,12 +83,22 @@ key in every terminal running a DeepSeek agent, for example securely via your
 usual secret manager. Confirm the configured model is available for your
 provider/account.
 
+`disable_thinking` (default `true` for `[llm]`, `false` for named profiles)
+sends `{"thinking": {"type": "disabled"}}`. DeepSeek's default thinking mode can
+spend minutes (and all its tokens) reasoning about a chess position and return no
+move; with it disabled a move takes about a second. Set it to `false` for
+providers that reject the field.
+
 The example `[llm.profiles.local]` uses `http://localhost:8080/v1` and model
 `Qwen3.8-27B`. Start your OpenAI-compatible local server separately and set its
 actual model identifier and URL in TOML. `api_key_env` may be `""` when the
 server needs no key; otherwise export the variable named there. Agent profiles
 are independent: named profiles use their own settings, not `[llm]` overrides.
 The client appends `/chat/completions` to the configured base URL.
+
+Agents reconnect their WebSocket automatically if the app restarts (they give up
+after about two minutes of the server being unreachable, or if the game no longer
+exists) and re-read the game state afterwards.
 
 ### LLM versus LLM
 

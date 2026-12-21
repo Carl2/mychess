@@ -44,6 +44,20 @@ async def test_complete_uses_profile_and_key():
     assert headers["authorization"] == "Bearer sek" and body["model"] == "m"
 
 
+async def test_complete_disable_thinking():
+    seen = []
+    c = llm_server(["a", "b"], seen)
+    msgs = [{"role": "user", "content": "q"}]
+    await complete(c, LlmProfile("http://x/v1", "", "m", disable_thinking=True), msgs)
+    await complete(c, LlmProfile("http://x/v1", "", "m"), msgs)
+    assert seen[0][2]["thinking"] == {"type": "disabled"}
+    assert "thinking" not in seen[1][2]
+
+
+def test_default_profile_disables_thinking():
+    assert resolve_profile(LlmConfig(), "").value.disable_thinking is True
+
+
 def test_profiles():
     cfg = LlmConfig(profiles={"local": LlmProfile("http://l/v1", "", "q")})
     assert resolve_profile(cfg, "local").value.model == "q"
@@ -169,3 +183,27 @@ async def test_final_summary_at_game_end():
     assert r.is_just()
     posts = [b for k, b in log if k[1].endswith("/comments")]
     assert posts == [{"ply": 2, "text": "sum", "final": True}]
+
+
+async def test_ws_events_reconnects():
+    import websockets
+    from mychess.agents.client import ws_events
+    conns = []
+
+    async def handler(ws):
+        conns.append(1)
+        await ws.send(json.dumps({"type": "move", "n": len(conns)}))
+        if len(conns) == 1:
+            await ws.close()  # server drops the first connection
+        else:
+            await asyncio.sleep(0.2)
+
+    async with websockets.serve(handler, "127.0.0.1", 0) as srv:
+        port = srv.sockets[0].getsockname()[1]
+        got = []
+        async for ev in ws_events(f"http://127.0.0.1:{port}", "g", delay=0.05):
+            got.append(ev)
+            if len(got) == 3:
+                break
+    assert [e["type"] for e in got] == ["move", "status", "move"]
+    assert got[1]["status"] == "reconnected"

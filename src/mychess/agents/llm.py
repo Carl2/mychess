@@ -13,7 +13,7 @@ from mychess.config import LlmConfig, LlmProfile
 def resolve_profile(llm: LlmConfig, name: str = "") -> Maybe:
     """Just(LlmProfile) for a profile name ('' = the default [llm] section)."""
     if not name:
-        return Just(LlmProfile(llm.base_url, llm.api_key_env, llm.model))
+        return Just(LlmProfile(llm.base_url, llm.api_key_env, llm.model, llm.disable_thinking))
     p = llm.profiles.get(name)
     return Just(p) if p is not None else Maybe(f"unknown llm profile: {name}", False)
 
@@ -35,6 +35,8 @@ async def complete(client: httpx.AsyncClient, profile: LlmProfile, messages: lis
     if key:
         headers["Authorization"] = f"Bearer {key}"
     url = profile.base_url.rstrip("/") + "/chat/completions"
+    if profile.disable_thinking:
+        extra = {"thinking": {"type": "disabled"}, **extra}
     try:
         r = await client.post(url, headers=headers, timeout=120,
                               json={"model": profile.model, "messages": messages, **extra})

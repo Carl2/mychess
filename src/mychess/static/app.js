@@ -73,7 +73,8 @@ function renderBoard(host, fen, opts = {}) {
     if (opts.selected === name) cls.push("sel");
     if (opts.last && (opts.last.slice(0, 2) === name || opts.last.slice(2, 4) === name)) cls.push("last");
     if (opts.targets && opts.targets.has(name)) cls.push("tgt");
-    h += `<div class="${cls.join(" ")}" data-sq="${name}">${p ? `<span class="${p === p.toUpperCase() ? "pw" : "pb"}">${GLYPH[p]}</span>` : ""}</div>`;
+    const rank = j === 0 ? `<i class="co rk">${8 - r}</i>` : "", file = i === 7 ? `<i class="co fl">${"abcdefgh"[c]}</i>` : "";
+    h += `<div class="${cls.join(" ")}" data-sq="${name}">${rank}${file}${p ? `<span class="${p === p.toUpperCase() ? "pw" : "pb"}">${GLYPH[p]}</span>` : ""}</div>`;
   }
   host.className = "board";
   host.innerHTML = h;
