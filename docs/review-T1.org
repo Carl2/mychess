@@ -1,0 +1,45 @@
+#+OPTIONS: tex:t ^:nil
+#+TODO: TODO IN_PROGRESS REVIEW | CANCEL DONE
+#+SETUPFILE: https://fniessen.github.io/org-html-themes/org/theme-bigblow.setup
+#+TITLE: T1 domain and configuration review
+#+FILETAGS: :review:chess:
+#+DATE: 2026-12-21
+#+AUTHOR: Homer
+#+STARTUP: overview
+#+PRIORITIES: A B C
+#+PROPERTY: branch bot/homer/T8
+
+* Verdict
+
+Request changes before building the service on this domain.  The structure is
+small, uses =pymonad.maybe= directly with message-bearing failures and curried
+bind steps, and has no NATS or HTTP dependencies.  However, illegal null moves
+are accepted, repetition draws are lost, and several clock and configuration
+edge cases need attention.  Reviewed =bot/lisa/T1= at =f9776be= against the
+approved diagrams and T1 task.  The branch's =uv run pytest -q= passes (27
+tests); the reproductions below expose gaps not covered by that suite.
+
+* Findings
+
+| Severity | File:line | Finding and suggested fix |
+|----------+-----------+---------------------------|
+| high | =src/mychess/domain/game.py:71-79= | =python-chess= parsers accept null moves, including =0000= and =--=; =play_move= then advances the turn and emits a move. Explicitly require the parsed move to be in =board.legal_moves= before returning it; test both UCI and SAN null forms. |
+| high | =src/mychess/domain/game.py:97-101,112-117= | Each move reconstructs a board from FEN, discarding the move stack required for repetition detection. Four cycles of =Nf3 Nf6 Ng1 Ng8= return to the initial position for the fifth time, but the game stays active rather than ending in the automatic fivefold draw. Preserve or reconstruct position history from events and test fivefold repetition; define and test how claimable draws are handled. |
+| medium | =src/mychess/domain/game.py:162-169= | =abort_no_first_move= can abort immediately after joining: it checks only ply, not the configured first-move deadline. Pass an authoritative time/deadline into the transition and reject calls before expiry, or make the required deadline check an explicit, tested service contract. Test before, at and after the deadline, including after a first move. |
+| medium | =src/mychess/domain/game.py:149-154= | Timeout always awards a win to the opponent, even when that player cannot possibly checkmate by any legal sequence. Apply the chess timeout draw rule for insufficient mating possibility and test both winning and drawn timeouts. |
+| medium | =src/mychess/domain/game.py:118-121,133-146,149-154= | Finishing by move switches to a running opponent clock; resignation and timeout also leave a running clock. Consumers calculating remaining time or deadlines after the game ends can show clocks continuing or schedule a spurious flag. Freeze or explicitly mark the clock stopped at the finish time for every terminal transition; test the resulting clock and deadline. |
+| medium | =src/mychess/config.py:143-149= | Valid TOML such as =[llm]= followed by =profiles = 42= raises =AttributeError=; a scalar profile also raises instead of returning a failed Maybe. Validate the profiles table and each profile table before iteration and add malformed-type tests. |
+| medium | =src/mychess/config.py:145-146= | Named profiles pass an empty environment mapping to =_build=, so environment overrides cannot configure a local/other LLM profile even though settings have env overrides. Define and document an unambiguous per-profile variable naming scheme, pass the environment through, and test that a profile URL/model override wins over TOML. |
+| medium | =src/mychess/domain/game.py:49-50,126-127= | Defaulting authoritative timestamps to zero silently creates incorrect deadlines or elapsed time whenever a caller omits =now_ms=; a wall-clock watcher may immediately flag a newly joined game. Require explicit timestamps at the domain boundary and test nonzero join/move times. |
+| low | =src/mychess/config.py:84-87= | =int(raw)= silently truncates TOML floats: =port = 8000.9= becomes 8000, and fractions for other integer settings also change meaning. Accept TOML integers and properly formatted integer environment strings only; test fractional values. |
+| low | =src/mychess/domain/config.py:39-42; src/mychess/domain/game.py:49-57= | Random side selection falls back to the process-global random generator, so identical inputs need not produce identical outputs and mutate global RNG state. Inject the resolved choice or an RNG at the boundary, and test both assignments deterministically. |
+
+* Transition and style coverage
+
+The tests exercise Setup to Waiting, Waiting to Active, legal Active to Active,
+and Active to Finished by checkmate, stalemate, insufficient material,
+resignation and timeout, plus Active to Aborted.  They also cover invalid moves,
+side selection, increment and unlimited time.  Passing representative transition
+tests does not establish the deadline, terminal-clock or repetition behavior
+described above.  Error-bearing =Maybe= values and curried bind steps are used
+without a custom Maybe wrapper; there is no domain I/O import.
