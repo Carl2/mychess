@@ -84,6 +84,8 @@ def test_ws_push(env):
     c, _, _ = env
     gid = start(c)
     with c.websocket_connect(f"/ws/games/{gid}") as ws:
+        snap = ws.receive_json()
+        assert snap["type"] == "snapshot" and snap["game"]["id"] == gid
         c.post(f"/api/games/{gid}/moves", json={"player": "alice", "move": "e4"})
         c.post(f"/api/games/{gid}/chat", json={"player": "bob", "text": "yo"})
         assert ws.receive_json()["type"] == "move"

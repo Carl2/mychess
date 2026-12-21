@@ -71,3 +71,19 @@ Author's view of each finding, in table order.
 | 11 | low: tests need NATS / thin WS coverage | valid | Fake-store tests would be good. The skip is deliberate for environments without NATS, but unit tests with a fake store should always run. |
 
 Suggested order: 2, 1, 9, 7, 10, 5, 8, then 3, 4, 6, 11.
+
+* Resolution (T10)
+
+| # | Status | Notes |
+|---+--------+-------|
+| 1 | fixed | =post_move= runs =clock_watcher.check_game= first; an overdue first move / clock ends the game and returns 409. Tests in =tests/api/test_fixes.py=. |
+| 2 | fixed | =run= logs and retries failed sweeps, =sweep= isolates per-game failures, lifespan cancels and awaits the task. |
+| 3 | fixed | WS subscribes first, then sends a ={"type":"snapshot","game":...}= message; clients dedupe by ply. A durable consumer is not done (POC). |
+| 4 | not fixed | Stream is source of truth by design (CAS on seq); rebuild-KV-from-stream needs =service.py=/store changes outside T10 scope. Follow-up. |
+| 5 | fixed | =check_game= compares both deadlines, earlier wins (tie: flag). |
+| 6 | not fixed | Feature addition (lifecycle event on join), needs =service.py=; not in spec. Clients poll the game. |
+| 7 | fixed | Subscribe/receive errors reported and logged; all child tasks cancelled and awaited, unsubscribe in =finally=. |
+| 8 | fixed | Queue bounded (1000); overflow closes with code 4429, client reconnects and gets a new snapshot. |
+| 9 | fixed | Names, chat text and move are stripped then validated nonempty (422). |
+| 10 | fixed | Reject ply beyond current ply and =final= while the game is not finished/aborted; late earlier-ply comments allowed. |
+| 11 | fixed | =tests/api/test_fixes.py= uses a fake service and always runs; real-NATS tests kept. |
