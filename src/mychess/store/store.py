@@ -6,8 +6,9 @@ from dataclasses import dataclass
 from urllib.parse import urlparse
 
 import nats
+from pymonad.maybe import Just, Maybe
 from nats.js.api import StreamConfig
-from nats.js.errors import APIError, BucketNotFoundError, KeyWrongLastSequenceError, NotFoundError
+from nats.js.errors import APIError, KeyWrongLastSequenceError, NotFoundError
 
 from mychess.config import NatsConfig
 from mychess.domain import Game
@@ -17,8 +18,12 @@ EXPECTED_LAST_SUBJ_SEQ = "Nats-Expected-Last-Subject-Sequence"
 _KV_WRONG_LAST = 10071  # JetStream err_code: wrong last sequence
 
 
-class ConflictError(Exception):
-    """Optimistic concurrency check failed: someone else wrote first."""
+CONFLICT = "conflict: game changed concurrently, retry"
+
+
+async def abind(m: Maybe, f) -> Maybe:
+    """Async bind: run f(value) only if m is Just."""
+    return await f(m.value) if not m.is_nothing() else m
 
 
 def moves_subject(gid: str) -> str:
@@ -49,8 +54,9 @@ class Store:
 
     # -- events (JetStream) --------------------------------------------------
     async def publish(self, gid: str, kind: str, ev,
-                      expected_last_seq: int | None = None) -> int:
-        """Publish an event; with expected_last_seq the subject's last seq must match."""
+                      expected_last_seq: int | None = None) -> Maybe:
+        """Just(seq); with expected_last_seq the subject's last seq must match,
+        otherwise a failed Maybe (conflict)."""
         hdrs = None if expected_last_seq is None else {
             EXPECTED_LAST_SUBJ_SEQ: str(expected_last_seq)}
         try:
@@ -58,9 +64,9 @@ class Store:
                                         stream=self.stream, headers=hdrs)
         except APIError as e:
             if e.err_code == _KV_WRONG_LAST:
-                raise ConflictError(str(e)) from e
-            raise
-        return ack.seq
+                return Maybe(CONFLICT, False)
+            return Maybe(f"store error: {e}", False)
+        return Just(ack.seq)
 
     async def replay(self, gid: str) -> list:
         """All events (moves, chat, comments, status) of a game in stream order."""
@@ -83,26 +89,28 @@ class Store:
         return out
 
     # -- KV: game state + clocks --------------------------------------------
-    async def get_game(self, gid: str) -> tuple[Game, int, int] | None:
-        """(game, last moves-subject seq, kv revision) or None."""
+    async def get_game(self, gid: str) -> Maybe:
+        """Just((game, last moves-subject seq, kv revision)) or failed Maybe."""
         try:
             e = await self.kv.get(gid)
         except (NotFoundError, KeyError):
-            return None
+            return Maybe(f"unknown game: {gid}", False)
         g, seq = game_from_bytes(e.value)
-        return g, seq, e.revision
+        return Just((g, seq, e.revision))
 
-    async def create_game(self, g: Game) -> None:
+    async def create_game(self, g: Game) -> Maybe:
         try:
             await self.kv.create(g.id, game_to_bytes(g, 0))
-        except APIError as e:
-            raise ConflictError(f"game exists: {g.id}") from e
+        except APIError:
+            return Maybe(f"game exists: {g.id}", False)
+        return Just(g)
 
-    async def put_game(self, g: Game, moves_seq: int, revision: int) -> int:
+    async def put_game(self, g: Game, moves_seq: int, revision: int) -> Maybe:
+        """Just(new revision), or a conflict if the revision is stale."""
         try:
-            return await self.kv.update(g.id, game_to_bytes(g, moves_seq), revision)
-        except KeyWrongLastSequenceError as e:
-            raise ConflictError(str(e)) from e
+            return Just(await self.kv.update(g.id, game_to_bytes(g, moves_seq), revision))
+        except KeyWrongLastSequenceError:
+            return Maybe(CONFLICT, False)
 
     async def list_games(self) -> list[Game]:
         try:
@@ -112,8 +120,8 @@ class Store:
         out = []
         for k in keys:
             r = await self.get_game(k)
-            if r:
-                out.append(r[0])
+            if not r.is_nothing():
+                out.append(r.value[0])
         return out
 
     async def close(self) -> None:

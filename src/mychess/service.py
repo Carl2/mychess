@@ -11,7 +11,7 @@ from pymonad.maybe import Just, Maybe
 from mychess.domain import (ChatEvent, CommentEvent, Game, GameConfig, GameStatus,
                             StatusEvent, flag_timeout, join, new_game, play_move,
                             resign)
-from mychess.store import ConflictError, Store
+from mychess.store import Store, abind
 
 
 
@@ -28,69 +28,54 @@ class GameService:
         self.store = store
         self.now = now
 
-    async def _load(self, gid: str):
-        r = await self.store.get_game(gid)
-        return Just(r) if r else _fail(f"unknown game: {gid}")
-
     async def create_game(self, cfg: GameConfig, creator: str) -> Maybe:
         g = new_game(uuid.uuid4().hex[:12], cfg, creator)
-        await self.store.create_game(g)
-        return Just(g)
+        return await self.store.create_game(g)
 
     async def get_game(self, gid: str) -> Maybe:
-        return (await self._load(gid)).map(lambda r: r[0])
+        return (await self.store.get_game(gid)).map(lambda r: r[0])
+
+    async def _commit(self, g: Game, seq: int, rev: int, ev) -> Maybe:
+        """Publish ev (CAS on seq), then store g (CAS on rev); Just(new seq, rev)."""
+        async def put(new_seq):
+            return (await self.store.put_game(g, new_seq, rev)).map(lambda r: (new_seq, r))
+        return await abind(
+            await self.store.publish(g.id, "moves", ev, expected_last_seq=seq), put)
+
+    async def _finish(self, g: Game, seq: int, rev: int) -> Maybe:
+        ev = StatusEvent(g.id, g.status.value, g.result, g.reason, self.now())
+        return await self._commit(g, seq, rev, ev)
 
     async def join(self, gid: str, player: str) -> Maybe:
-        loaded = await self._load(gid)
-        if loaded.is_nothing():
-            return loaded
-        g, seq, rev = loaded.value
-        res = join(g, player, self.now())
-        if res.is_nothing():
-            return res
-        try:
-            await self.store.put_game(res.value, seq, rev)
-        except ConflictError:
-            return _fail("game changed concurrently, retry")
-        return res
-
-    async def _finish(self, g: Game, seq: int, rev: int) -> None:
-        ev = StatusEvent(g.id, g.status.value, g.result, g.reason, self.now())
-        new_seq = await self.store.publish(g.id, "moves", ev, expected_last_seq=seq)
-        await self.store.put_game(g, new_seq, rev)
+        async def step(r):
+            g, seq, rev = r
+            async def put(ng):
+                return (await self.store.put_game(ng, seq, rev)).map(lambda _: ng)
+            return await abind(join(g, player, self.now()), put)
+        return await abind(await self.store.get_game(gid), step)
 
     async def play_move(self, gid: str, player: str, text: str) -> Maybe:
         """Just((game, MoveEvent)). Concurrent writers: exactly one wins."""
-        loaded = await self._load(gid)
-        if loaded.is_nothing():
-            return loaded
-        g, seq, rev = loaded.value
-        res = play_move(g, player, text, self.now())
-        if res.is_nothing():
-            return res
-        ng, ev = res.value
-        try:
-            new_seq = await self.store.publish(gid, "moves", ev, expected_last_seq=seq)
-            rev = await self.store.put_game(ng, new_seq, rev)
-            if ng.status is GameStatus.FINISHED:
-                await self._finish(ng, new_seq, rev)
-        except ConflictError:
-            return _fail("game changed concurrently, retry")
-        return res
+        async def step(r):
+            g, seq, rev = r
+            async def commit(res):
+                ng, ev = res
+                async def after(sr):
+                    new_seq, new_rev = sr
+                    if ng.status is GameStatus.FINISHED:
+                        return (await self._finish(ng, new_seq, new_rev)).map(lambda _: res)
+                    return Just(res)
+                return await abind(await self._commit(ng, seq, rev, ev), after)
+            return await abind(play_move(g, player, text, self.now()), commit)
+        return await abind(await self.store.get_game(gid), step)
 
-    async def _end(self, gid: str, step) -> Maybe:
-        loaded = await self._load(gid)
-        if loaded.is_nothing():
-            return loaded
-        g, seq, rev = loaded.value
-        res = step(g)
-        if res.is_nothing():
-            return res
-        try:
-            await self._finish(res.value, seq, rev)
-        except ConflictError:
-            return _fail("game changed concurrently, retry")
-        return res
+    async def _end(self, gid: str, action) -> Maybe:
+        async def step(r):
+            g, seq, rev = r
+            async def fin(ng):
+                return (await self._finish(ng, seq, rev)).map(lambda _: ng)
+            return await abind(action(g), fin)
+        return await abind(await self.store.get_game(gid), step)
 
     async def resign(self, gid: str, player: str) -> Maybe:
         return await self._end(gid, lambda g: resign(g, player, self.now()))
@@ -99,22 +84,18 @@ class GameService:
         return await self._end(gid, lambda g: flag_timeout(g, self.now()))
 
     async def post_chat(self, gid: str, author: str, text: str) -> Maybe:
-        return await self._post(gid, "chat", lambda: ChatEvent(gid, author, text, self.now()))
+        return await self._post(gid, "chat", ChatEvent(gid, author, text, self.now()))
 
     async def post_comment(self, gid: str, ply: int, text: str, final: bool = False) -> Maybe:
         return await self._post(gid, "comment",
-                                lambda: CommentEvent(gid, ply, text, final, self.now()))
+                                CommentEvent(gid, ply, text, final, self.now()))
 
-    async def _post(self, gid: str, kind: str, mk) -> Maybe:
-        loaded = await self._load(gid)
-        if loaded.is_nothing():
-            return loaded
-        ev = mk()
-        await self.store.publish(gid, kind, ev)
-        return Just(ev)
+    async def _post(self, gid: str, kind: str, ev) -> Maybe:
+        async def pub(_):
+            return (await self.store.publish(gid, kind, ev)).map(lambda _: ev)
+        return await abind(await self.store.get_game(gid), pub)
 
     async def get_replay(self, gid: str) -> Maybe:
-        loaded = await self._load(gid)
-        if loaded.is_nothing():
-            return loaded
-        return Just(await self.store.replay(gid))
+        async def rep(_):
+            return Just(await self.store.replay(gid))
+        return await abind(await self.store.get_game(gid), rep)

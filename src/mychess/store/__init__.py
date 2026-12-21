@@ -1,1 +1,1 @@
-from .store import ConflictError, Store, connect, nats_available
+from .store import CONFLICT, Store, abind, connect, nats_available
