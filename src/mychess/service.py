@@ -8,7 +8,7 @@ from typing import Callable
 
 from pymonad.maybe import Just, Maybe
 
-from mychess.domain import (ChatEvent, CommentEvent, Game, GameConfig, GameStatus,
+from mychess.domain import (abort_no_first_move, ChatEvent, CommentEvent, Game, GameConfig, GameStatus,
                             StatusEvent, flag_timeout, join, new_game, play_move,
                             resign)
 from mychess.store import Store, abind
@@ -82,6 +82,10 @@ class GameService:
 
     async def flag_timeout(self, gid: str) -> Maybe:
         return await self._end(gid, lambda g: flag_timeout(g, self.now()))
+
+    async def abort_no_first_move(self, gid: str, timeout_s: int) -> Maybe:
+        return await self._end(
+            gid, lambda g: abort_no_first_move(g, self.now(), timeout_s))
 
     async def post_chat(self, gid: str, author: str, text: str) -> Maybe:
         return await self._post(gid, "chat", ChatEvent(gid, author, text, self.now()))
