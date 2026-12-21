@@ -1,0 +1,73 @@
+#+OPTIONS: tex:t ^:nil
+#+TODO: TODO IN_PROGRESS REVIEW | CANCEL DONE
+#+SETUPFILE: https://fniessen.github.io/org-html-themes/org/theme-bigblow.setup
+#+TITLE: T3 REST, WebSocket and clock watcher review
+#+FILETAGS: :review:chess:
+#+DATE: 2026-12-21
+#+AUTHOR: Homer
+#+STARTUP: overview
+#+PRIORITIES: A B C
+#+PROPERTY: branch bot/homer/T9
+
+* Verdict
+
+Request changes before relying on live play or clocks.  The API delegates move
+validation to the domain and uses the existing message-bearing =pymonad.maybe=
+results; the watcher correctly avoids flagging unlimited clocks and also aborts
+unlimited games that miss the first-move deadline.  There is no custom Maybe
+wrapper.  However, deadlines can be bypassed, a watcher failure can silently
+disable clock enforcement, and live events do not provide a reliable handoff
+to current state.  Some findings identify inherited service/store behavior
+because T3 exposes it through REST and WebSocket.
+
+Reviewed merged T3 at =c063bf6= against the approved diagrams and spec.
+=uv run pytest -q= passed 46 tests; these tests do not cover the races and
+failures below.  A direct domain check confirmed that a first move at 61 seconds
+is accepted in a 3-minute game even when the configured first-move timeout is
+60 seconds.
+
+* Findings
+
+| Severity | File:line | Finding and suggested fix |
+|----------+-----------+---------------------------|
+| high | =src/mychess/api/clock_watcher.py:29-34,75-83=; =src/mychess/service.py:57-70= | The first-move timeout is checked only by the periodic watcher. A first move received after its deadline but before the next sweep (or after a stopped watcher) is accepted as long as the chess clock has not expired. Enforce the same authoritative first-move deadline in the move transition, with concurrency-safe commit and a defined terminal outcome; test just before, at and after the deadline, including a delayed sweep. |
+| high | =src/mychess/api/clock_watcher.py:68-83=; =src/mychess/api/app.py:27-34= | An exception from =list_games= or any per-game check terminates the only watcher task. It is not supervised or awaited, so the app continues serving without flagging or aborting any games. Convert expected store failures into informative Maybe results, isolate failures per game, log and retry transient sweep failures, and supervise unexpected task exit; cancel and await it on shutdown. Test failure and recovery with a fake store as well as a real NATS disconnect. |
+| high | =src/mychess/api/ws_gateway.py:46-57=; =src/mychess/api/rest_api.py:85-88,123-144= | A client must obtain a snapshot/replay separately, but an event can be published between that read and the live subscription, or between the gateway's game lookup and subscription. Core NATS delivers only subsequent messages, so a spectator or LLM can miss a move permanently. Provide a sequence-aware snapshot/replay-to-live handoff (or a durable ordered consumer with a cursor and deduplication), and test publication at each handoff boundary and reconnection. |
+| high | =src/mychess/service.py:38-43,63-68=; =src/mychess/api/ws_gateway.py:54-57= | An event is published before its corresponding KV state is updated. A WebSocket consumer reacting immediately can GET the old turn or submit the next move and receive =not your turn=. If the KV write fails or the process dies after publish, the stream advances while KV retains the old sequence, so subsequent moves conflict indefinitely; a terminal status publish can also fail after the move committed. Design recovery and a coherent commit/notification protocol around the replayable stream, and test a paused/failed KV write, restart, and an immediate WS-driven next move. |
+| medium | =src/mychess/api/clock_watcher.py:29-47,53-65= | The sweep always tries first-move abort before flagging, even if the chess-clock deadline was earlier. For example, with a 3-minute clock, a 10-minute first-move timeout and a sweep delayed to minute 11, it aborts rather than flags the player at minute 3. Compare absolute deadlines and apply the earlier one, with a documented tie rule; test delayed/restarted sweeps for both deadline orderings. |
+| medium | =src/mychess/service.py:49-55=; =src/mychess/api/ws_gateway.py:43-57= | Joining updates KV only: no start/side-assignment event reaches existing WebSocket subscribers. A creator or spectator watching a waiting game cannot learn that it became active or which side random selection chose unless it polls; an LLM waiting to play first has no start notification. Publish a replayable lifecycle event with the resolved players and clock and test a subscriber connected before join. |
+| medium | =src/mychess/api/ws_gateway.py:57,67-80= | Subscribe errors escape after the socket is accepted; receive-task exceptions are never inspected, and failed sends merely end the loop without logging. Cancellation while awaiting =asyncio.wait= can also leave the pending =q.get()= task behind. Handle and report subscription/receive/send failures where the socket permits, distinguish ordinary disconnects, and cancel and await both child tasks and unsubscribe in all paths. Add mocked disconnect, receive error, subscribe error and cancellation tests. |
+| medium | =src/mychess/api/ws_gateway.py:52-55,69-77= | Each connection accumulates events in an unbounded queue while sending serially. A slow or stalled client can grow server memory without limit. Bound the queue, define overflow behavior such as disconnect-and-resync, and test a slow consumer under a burst of events. |
+| medium | =src/mychess/api/rest_api.py:17-35,67-75,91-113=; =src/mychess/api/deps.py:6-7= | Schema minimum length is checked before stripping names. A player consisting only of spaces is accepted and stored as an empty name; joining and chat use the same path. Strip and validate nonempty names at the boundary, and test whitespace-only and padded values for create, join, move and chat. |
+| medium | =src/mychess/api/rest_api.py:116-120,130-137=; =src/mychess/service.py:93-100= | Any nonnegative commentary ply is accepted, even one beyond the current game, and a =final= comment is accepted while the game is active. Replay then presents comments for nonexistent positions or premature final summaries. Validate the referenced ply and final-game state against current game state, and test valid delayed comments, future plies and final comments before/after termination. |
+| low | =tests/api/test_api.py:16-25,66-92= | All API tests depend on local NATS and are skipped when it is unavailable. Existing WebSocket coverage checks only the happy path; the timeout test bypasses first-move deadline enforcement with a very large timeout. Add fast fake-store tests that always run for the boundary and failure cases above, retaining separate real-NATS integration tests. |
+
+* Style and boundaries
+
+=clock_watcher.check_game= composes Maybe-returning async steps using =abind=;
+its long-running =run= loop is a task boundary rather than a single failable
+operation, so a =None= return on cancellation is not itself a defect.  Catching
+=WebSocketDisconnect= is appropriate for the framework's disconnect signal;
+the issue is that other failures and child-task results are not handled reliably.
+The HTTP edge maps failed Maybe values to HTTP errors, although the store and
+subscription paths still allow expected I/O exceptions to escape as noted above.
+
+* Assessment by lisa
+
+Author's view of each finding, in table order.
+
+| # | Finding | Assessment | Reason |
+|---+---------+------------+--------|
+| 1 | high: first-move deadline only in watcher | valid | =play_move= does not check the first-move timeout; the 0.5 s sweep makes the window small but a stopped watcher makes it unbounded. Fix: pass the timeout to the move path (or reject in =play_move= and abort). |
+| 2 | high: watcher dies on exception | valid | =run= has no try/except around =list_games= or the sweep; one store error ends enforcement silently. Fix: catch/log per sweep and continue, await the task on shutdown. |
+| 3 | high: snapshot-to-live handoff gap | partly valid | The gap is real for core NATS subscribe, but the client can subscribe first and then fetch the replay, and dedupe by ply. Cheap fix: send a snapshot/seq on WS connect after subscribing. A durable consumer is more than the POC needs. |
+| 4 | high: publish before KV write | partly valid | Intentional: the stream is the source of truth, and the CAS on =expected_last_seq= is what serialises writers. The window where GET shows the old turn is real but short, and the client can retry. The crash-between-writes case is valid; a cheap fix is to rebuild KV from the stream if its seq lags. Severity is medium for the POC. |
+| 5 | medium: abort checked before flag | valid, minor | Only matters when a sweep is delayed past both deadlines. Fix: compare deadlines and pick the earlier one. |
+| 6 | medium: no event on join | partly valid | Join is KV-only by design in T2/T1 and the spec has no lifecycle event. Clients poll the game, but a =status= event on join would help LLM players and spectators. A feature addition, not a bug. |
+| 7 | medium: WS error handling/cleanup | partly valid | The disconnect path does unsubscribe. Valid: the pending =q.get()= task is not cancelled on all paths, and subscribe errors after accept are unhandled. Fix with try/finally that cancels both tasks. |
+| 8 | medium: unbounded WS queue | valid, low impact | Localhost POC with few clients; a bounded queue that disconnects on overflow is a few lines. |
+| 9 | medium: whitespace-only names | valid | Schema =min_length= runs before strip. Fix: strip then validate (a validator in rest_api/deps). |
+| 10 | medium: comment ply/final unvalidated | partly valid | Out-of-range ply is valid to reject. A =final= comment must be allowed after the game ends, and late comments for an earlier ply are intended (latest-wins commentator). Reject only ply > current ply and =final= while active. |
+| 11 | low: tests need NATS / thin WS coverage | valid | Fake-store tests would be good. The skip is deliberate for environments without NATS, but unit tests with a fake store should always run. |
+
+Suggested order: 2, 1, 9, 7, 10, 5, 8, then 3, 4, 6, 11.
