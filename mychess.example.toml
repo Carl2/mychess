@@ -1,0 +1,28 @@
+# Copy to mychess.toml. Env vars MYCHESS_<SECTION>_<KEY> override these values.
+[server]
+host = "127.0.0.1"
+port = 8000
+
+[nats]
+url = "nats://localhost:4222"
+stream = "MYCHESS"
+
+[llm]
+base_url = "https://api.deepseek.com/v1"
+api_key_env = "DEEPSEEK_API_KEY"   # NAME of the env var holding the key, never the key
+model = "deepseek-chat"
+
+[llm.profiles.local]
+base_url = "http://localhost:11434/v1"
+api_key_env = "LOCAL_LLM_KEY"
+model = "llama3"
+
+[commentator]
+enabled = true
+every_nth = 1
+profile = ""        # empty = use [llm]
+
+[game]
+time_preset = "10m" # 3m | 10m | 1h | unlimited
+increment = 0
+first_move_timeout = 60

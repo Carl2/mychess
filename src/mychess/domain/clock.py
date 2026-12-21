@@ -1,0 +1,49 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+
+from .config import GameConfig
+
+
+@dataclass(frozen=True)
+class Clock:
+    white_ms: int | None
+    black_ms: int | None
+    increment_ms: int
+    turn: str = "white"
+    since_ms: int = 0  # timestamp when current side's clock started
+
+
+def make_clock(cfg: GameConfig, now_ms: int = 0) -> Clock:
+    base = None if cfg.unlimited else cfg.base_seconds * 1000
+    return Clock(base, base, cfg.increment * 1000, "white", now_ms)
+
+
+def _remaining(c: Clock, side: str) -> int | None:
+    return c.white_ms if side == "white" else c.black_ms
+
+
+def remaining_ms(c: Clock, now_ms: int) -> int | None:
+    base = _remaining(c, c.turn)
+    return None if base is None else base - (now_ms - c.since_ms)
+
+
+def expired(c: Clock, now_ms: int) -> bool:
+    r = remaining_ms(c, now_ms)
+    return r is not None and r <= 0
+
+
+def deadline_ms(c: Clock) -> int | None:
+    base = _remaining(c, c.turn)
+    return None if base is None else c.since_ms + base
+
+
+def switch(c: Clock, now_ms: int) -> Clock:
+    """Deduct elapsed from mover, add increment, hand the clock over."""
+    other = "black" if c.turn == "white" else "white"
+    r = remaining_ms(c, now_ms)
+    if r is None:
+        return replace(c, turn=other, since_ms=now_ms)
+    r += c.increment_ms
+    field = "white_ms" if c.turn == "white" else "black_ms"
+    return replace(c, **{field: r}, turn=other, since_ms=now_ms)
