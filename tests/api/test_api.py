@@ -70,7 +70,7 @@ def test_timeout_and_unlimited_and_abort(env):
     gu = start(c, "unlimited")
     c.post(f"/api/games/{g3}/moves", json={"player": "alice", "move": "e4"})
     t[0] += 181_000
-    ended = c.portal.call(sweep, svc, 10_000)
+    ended = [r.value for r in c.portal.call(sweep, svc, 10_000) if r.is_just()]
     assert g3 in ended and gu not in ended
     assert c.get(f"/api/games/{g3}").json()["reason"] == "timeout"
     assert c.get(f"/api/games/{gu}").json()["status"] == "active"
