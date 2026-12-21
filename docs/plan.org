@@ -1,0 +1,223 @@
+#+OPTIONS: tex:t ^:nil
+#+TODO: TODO IN_PROGRESS REVIEW | CANCEL DONE
+#+SETUPFILE: https://fniessen.github.io/org-html-themes/org/theme-bigblow.setup
+#+TITLE: Mychess proof-of-concept plan
+#+FILETAGS: :chess:poc:
+#+DATE: 2026-12-21
+#+AUTHOR: Mychess team
+#+STARTUP: overview
+#+PRIORITIES: A B C
+#+PROPERTY: branch feature/chess-poc
+
+* Goal
+Build a chess platform for humans and LLM opponents, with a replaceable web
+frontend and a REST/WS interface.  Moves are validated and recorded in NATS
+JetStream for replay.  Players can chat, spectators can watch LLMs play, and a
+separate LLM can comment on the game.  Playback shows commentary for each move.
+
+* Requirements
+1. Use the existing NATS installation, configured for JetStream; no Docker is
+   required.  Record moves in JetStream and keep clocks and game status in NATS
+   KV.
+2. The REST API is the only external entry point for changes.  Validate every
+   move with =python-chess= before publishing it.
+3. WebSocket live updates include moves, chat, commentary and status; spectators
+   can watch games between two LLMs.
+4. Serve plain HTML and JavaScript from FastAPI.  Use chessground or canvas for
+   the board and Tailwind via CDN, without a frontend build step.
+5. An LLM opponent is a normal API client.  Support OpenAI-compatible provider
+   URLs and environment-sourced keys, including the DeepSeek token environment
+   variable and a local LLM URL.  Two differently configured LLMs can play.
+6. Provide per-game chat via the =game.<id>.chat= subject.
+7. A separate commentator LLM posts text comments tagged by ply.  Speech is a
+   later addition.
+8. Replay ongoing or finished games from JetStream, stepping through moves and
+   displaying the commentary associated with each ply.
+9. Support X plus increment time controls.  The server owns clock state in KV;
+   =clock_watcher= flags expired clocks.  Clock correctness does not depend on
+   a heartbeat or a browser timer.
+10. Before play, choose 3 minutes, 10 minutes, 1 hour or unlimited, with an
+    optional increment, and white, black or random side.  Resolve random side
+    when the game starts; unlimited games are never flagged for time.
+11. Place a shared chat panel beside the board for players and commentary.
+    Provide a TTS on/off setting, off by default; speech itself is deferred.
+12. Keep project documentation in =docs/=.
+13. Configure server host/port, NATS URL, LLM host/model/profiles,
+    commentator and game defaults in TOML.  Environment variables override the
+    file.  Reference API keys by environment variable name only, not by
+    storing secrets in TOML.
+
+* Decisions, constraints and assumptions
+- Use functional Python and railway-oriented =pymonads= bind chains for
+  validation and move flow.
+- The proof of concept has no authentication: players use a name and side.
+  Default to localhost and retain a seam for future player tokens.  Binding to
+  other hosts is configurable, but is not a substitute for authentication.
+- The commentator never blocks play.  New moves cancel stale work, so the
+  latest position wins.  An optional every-Nth-move throttle limits work in
+  fast games.  Post one whole-game summary tagged =final= when play ends.
+- NATS is already installed; its availability and JetStream configuration are
+  prerequisites.  The REST contract keeps the frontend replaceable.
+
+* Non-goals
+- Accounts, authentication and authorization beyond the future token seam.
+- Spoken commentary and speech synthesis; the disabled-by-default TTS setting
+  is included now so speech can be added later.
+- Production deployment and public-facing operational hardening.
+
+* High-level design
+The approved board diagrams are =structure=, =gamestate= and =movefw=.
+
+** Components (=structure=)
+The browser contains =new_game_form=, =web_board=, =chat_panel=,
+=tts_toggle= and =playback_view=.  It sends changes through =rest_api=,
+receives live events from =ws_gateway= and requests replay through REST.
+=llm_player= and =commentator= are independent clients of the same API and
+their configured LLM provider.  FastAPI delegates to =game_service=, which
+validates with =python-chess=, publishes and reads JetStream events and keeps
+clock/status data in KV.  The WebSocket gateway subscribes to events, while
+=clock_watcher= checks KV deadlines and asks the service to flag timeouts.
+
+#+CAPTION: Component structure
+#+BEGIN_SRC plantuml :file structure.png
+@startuml
+package "Browser" {
+[web_board]
+[chat_panel]
+[tts_toggle]
+[playback_view]
+[new_game_form]
+}
+package "Backend (FastAPI)" {
+[rest_api]
+[ws_gateway]
+[game_service]
+[clock_watcher]
+}
+package "Players" {
+[llm_player]
+[commentator]
+}
+queue "JetStream moves+chat+comments" as js
+database "KV clocks+status" as kv
+cloud "DeepSeek / local LLM" as llm
+[new_game_form] --> [rest_api] : create game (time control, side or random)
+[web_board] --> [rest_api] : moves
+[chat_panel] --> [rest_api] : post chat
+[chat_panel] <-- [ws_gateway] : chat + commentary live
+[tts_toggle] --> [chat_panel] : speak comments on/off
+[web_board] <-- [ws_gateway] : live events
+[playback_view] --> [rest_api] : GET replay (moves + comments per ply)
+[llm_player] --> [rest_api] : legal moves, chat
+[llm_player] --> llm : prompt
+[commentator] --> llm : prompt
+[commentator] --> [rest_api] : comment tagged with ply
+[rest_api] --> [game_service] : validate (python-chess)
+[game_service] --> js : publish / read replay
+[game_service] --> kv : clocks
+[ws_gateway] --> js : subscribe
+[clock_watcher] --> kv : deadline
+[clock_watcher] --> [game_service] : flag timeout
+@enduml
+#+END_SRC
+
+** Lifecycle (=gamestate=)
+- Setup -> Waiting: create a game with time control and side selection.
+- Waiting -> Active: both players join; resolve a random side.
+- Active -> Active: validate a legal move, add increment and switch the clock.
+- Active -> Finished: checkmate, stalemate, draw, resignation or clock expiry
+  (except in unlimited games).
+- Active -> Aborted: no first move within the configured time.
+
+#+CAPTION: Game lifecycle
+#+BEGIN_SRC plantuml :file gamestate.png
+@startuml
+[*] --> Setup
+Setup --> Waiting : create game [time control 3m/10m/1h/unlimited, side white/black/random]
+Waiting --> Active : both players joined / resolve random side
+Active --> Active : move [legal] / add increment, switch clock
+Active --> Finished : checkmate or stalemate or draw
+Active --> Finished : resign
+Active --> Finished : clock expired [not unlimited]
+Active --> Aborted : no first move in time
+Finished --> [*]
+Aborted --> [*]
+@enduml
+#+END_SRC
+
+** Move flow (=movefw=)
+A player posts a move to =rest_api=; =game_service= validates it, reads and
+deducts the clock, publishes to JetStream with an expected last sequence, and
+updates the KV clock and deadline.  JetStream delivers the event to
+=ws_gateway=, which pushes it to the browser and the opponent LLM client.
+Optimistic concurrency prevents simultaneous moves from both succeeding.
+
+#+CAPTION: Move flow
+#+BEGIN_SRC plantuml :file movefw.png
+@startuml
+Player -> rest_api : POST move
+rest_api -> game_service : validate
+game_service -> KV : read clock, deduct time
+game_service -> JetStream : publish (expected last seq)
+game_service -> KV : update clock, deadline
+JetStream -> ws_gateway : move event
+ws_gateway -> Browser : push
+ws_gateway -> llm_player : push (opponent's turn)
+@enduml
+#+END_SRC
+
+* Implementation plan
+Work on =feature/chess-poc=.  T7 is the approval gate: the human reviews this
+plan before implementation begins.  T4 and T5 can proceed in parallel after
+T3; T6 follows both.
+
+| Task | Scope                          | Difficulty | Depends on |
+|------+--------------------------------+------------+------------|
+| T7   | Plan and human review          | Trivial    | -          |
+| T1   | Domain, setup and config       | Hard       | T7         |
+| T2   | NATS store and GameService     | Hard       | T1         |
+| T3   | REST, WebSocket, clock watcher | Hard       | T2         |
+| T4   | LLM player and commentator     | Hard       | T3         |
+| T5   | Web frontend                   | Hard       | T3         |
+| T6   | Documentation                  | Easy       | T4, T5     |
+
+** REVIEW T7: Approve the plan
+Review this document and agree to implementation before starting T1.
+
+** TODO T1: Core domain, setup and configuration
+Set up the uv project and dependencies.  Implement pure game state, move
+validation, events and clock math, including all approved lifecycle transitions.
+Load validated TOML configuration with environment overrides and ship an
+example file.  Test transitions, validation, configuration and unlimited time.
+
+** TODO T2: NATS store and GameService
+Persist and replay ordered move, chat and commentary events; use KV for clocks
+and status.  Implement game operations and expected-sequence concurrency.  Test
+against the existing NATS server, skipping clearly if it is unavailable.
+
+** TODO T3: REST API, WebSocket gateway and clock watcher
+Expose game setup, joining, moves, chat, comments, replay and status via REST;
+push live events to spectators and clients over WebSocket.  Handle timeouts and
+first-move aborts, serve static files and test API and clock behavior.
+
+** TODO T4: LLM player and commentator
+Implement configurable OpenAI-compatible clients and profiles, illegal-move
+retry, LLM-vs-LLM play, latest-wins comments and the final summary.  Test with
+mocked provider responses, including cancellation.
+
+** TODO T5: Web frontend
+Implement setup, board, clocks, shared chat, TTS setting, live spectating and
+per-ply playback without a build step.  Manually exercise the main flows.
+
+** TODO T6: Documentation
+Document the implemented architecture, NATS subjects and KV, setup and running,
+configuration, API, and LLM-vs-LLM usage in =docs/= using org-mode.
+
+* Risks and open questions
+- LLMs may suggest illegal moves; validate on the server and retry with feedback.
+- Slow commentary can become stale; cancel superseded work and tag output by ply.
+- NATS or JetStream may be unavailable or misconfigured; document prerequisites
+  and make integration-test skips explicit.
+- Exposing the configurable server beyond localhost without authentication is
+  unsafe; public deployment requires a separate security design.
+- No essential open questions remain for this proof of concept.
