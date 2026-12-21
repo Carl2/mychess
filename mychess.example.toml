@@ -14,6 +14,7 @@ model = "deepseek-flash"
 
 [llm.profiles.local]   # llama-server (llama.cpp), no key needed
 base_url = "http://localhost:8080/v1"
+api_key_env = "LOCAL_LLM_KEY"   # optional; llama-server needs no key
 model = "Qwen3.8-27B"
 
 [commentator]

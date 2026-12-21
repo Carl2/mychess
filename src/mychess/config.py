@@ -8,7 +8,7 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Mapping
 
-from .maybe import Just, Maybe, Nothing, get
+from pymonad.maybe import Just, Maybe
 
 PRESETS = ("3m", "10m", "1h", "unlimited")
 
@@ -91,7 +91,7 @@ def _coerce(typ, raw, where: str) -> Maybe:
             return Just(raw)
     except (ValueError, TypeError):
         pass
-    return Nothing
+    return Maybe(f"invalid value for {where}: {raw!r}", False)
 
 
 def _build(cls, data: Mapping, section: str, env: Mapping[str, str]) -> Maybe:
@@ -99,7 +99,7 @@ def _build(cls, data: Mapping, section: str, env: Mapping[str, str]) -> Maybe:
     known = {f.name: f for f in fields(cls) if f.name != "profiles"}
     for k in data:
         if k not in known and not (k == "profiles" and cls is LlmConfig):
-            return Nothing
+            return Maybe(f"unknown key {section}.{k}", False)
     for name, f in known.items():
         envkey = f"MYCHESS_{section.upper()}_{name.upper()}"
         raw = env.get(envkey, data.get(name, None))
@@ -108,72 +108,79 @@ def _build(cls, data: Mapping, section: str, env: Mapping[str, str]) -> Maybe:
         r = _coerce(f.type, raw, envkey if envkey in env else f"{section}.{name}")
         if r.is_nothing():
             return r
-        kwargs[name] = get(r)
+        kwargs[name] = r.value
     return Just(kwargs)
 
 
 def _validate(c: Config) -> Maybe:
     if not 0 < c.server.port < 65536:
-        return Nothing
+        return Maybe(f"server.port out of range: {c.server.port}", False)
     if c.game.time_preset not in PRESETS:
-        return Nothing
+        return Maybe(f"game.time_preset must be one of {PRESETS}", False)
     if c.game.increment < 0:
-        return Nothing
+        return Maybe("game.increment must be >= 0", False)
     if c.game.first_move_timeout <= 0:
-        return Nothing
+        return Maybe("game.first_move_timeout must be > 0", False)
     if c.commentator.every_nth < 1:
-        return Nothing
+        return Maybe("commentator.every_nth must be >= 1", False)
     if c.commentator.profile and c.commentator.profile not in c.llm.profiles:
-        return Nothing
+        return Maybe(f"commentator.profile unknown: {c.commentator.profile}", False)
     return Just(c)
 
 
 def parse_config(data: Mapping, env: Mapping[str, str] | None = None) -> Maybe:
-    """Just(Config) or Nothing."""
+    """Just(Config), or a failed Maybe whose value is the message."""
     env = os.environ if env is None else env
     parts = {}
     for section, cls in _SECTIONS.items():
         sdata = data.get(section, {})
         if not isinstance(sdata, dict):
-            return Nothing
+            return Maybe(f"[{section}] must be a table", False)
         r = _build(cls, sdata, section, env)
         if r.is_nothing():
             return r
-        kwargs = get(r)
+        kwargs = r.value
         if cls is LlmConfig:
             profiles = {}
             for pname, pdata in sdata.get("profiles", {}).items():
                 pr = _build(LlmProfile, pdata, f"llm.profiles.{pname}", {})
                 if pr.is_nothing():
                     return pr
-                profiles[pname] = LlmProfile(**get(pr))
+                profiles[pname] = LlmProfile(**pr.value)
             kwargs["profiles"] = profiles
         parts[section] = cls(**kwargs)
     unknown = set(data) - set(_SECTIONS)
     if unknown:
-        return Nothing
+        return Maybe(f"unknown section(s): {sorted(unknown)}", False)
     return _validate(Config(**parts))
 
 
 def resolve_path(argv: list[str] | None = None,
-                 env: Mapping[str, str] | None = None) -> Path:
-    argv = sys.argv[1:] if argv is None else argv
-    env = os.environ if env is None else env
-    for i, a in enumerate(argv):
-        if a == "--config" and i + 1 < len(argv):
-            return Path(argv[i + 1])
-        if a.startswith("--config="):
-            return Path(a.split("=", 1)[1])
-    return Path(env.get("MYCHESS_CONFIG", "./mychess.toml"))
+                 env: Mapping[str, str] | None = None) -> Maybe:
+    """Just(Path) from --config / MYCHESS_CONFIG / default; failed Maybe on error."""
+    try:
+        argv = sys.argv[1:] if argv is None else argv
+        env = os.environ if env is None else env
+        for i, a in enumerate(argv):
+            if a == "--config":
+                if i + 1 >= len(argv):
+                    return Maybe("--config needs a path", False)
+                return Just(Path(argv[i + 1]))
+            if a.startswith("--config="):
+                return Just(Path(a.split("=", 1)[1]))
+        return Just(Path(env.get("MYCHESS_CONFIG", "./mychess.toml")))
+    except Exception as e:  # noqa: BLE001
+        return Maybe(f"cannot resolve config path: {e}", False)
+
+
+def _read(path: Path) -> Maybe:
+    try:
+        return Just(tomllib.loads(path.read_text()) if path.exists() else {})
+    except (tomllib.TOMLDecodeError, OSError) as e:
+        return Maybe(f"cannot read {path}: {e}", False)
 
 
 def load_config(path: Path | None = None, env: Mapping[str, str] | None = None,
                 argv: list[str] | None = None) -> Maybe:
-    path = path or resolve_path(argv, env)
-    data: dict = {}
-    if path.exists():
-        try:
-            data = tomllib.loads(path.read_text())
-        except (tomllib.TOMLDecodeError, OSError) as e:
-            return Nothing
-    return parse_config(data, env)
+    p = Just(path) if path is not None else resolve_path(argv, env)
+    return p.bind(_read).bind(lambda data: parse_config(data, env))
