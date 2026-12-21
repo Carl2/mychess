@@ -78,6 +78,49 @@ validates with =python-chess=, publishes and reads JetStream events and keeps
 clock/status data in KV.  The WebSocket gateway subscribes to events, while
 =clock_watcher= checks KV deadlines and asks the service to flag timeouts.
 
+#+CAPTION: Component structure
+#+BEGIN_SRC plantuml :file structure.png
+@startuml
+package "Browser" {
+[web_board]
+[chat_panel]
+[tts_toggle]
+[playback_view]
+[new_game_form]
+}
+package "Backend (FastAPI)" {
+[rest_api]
+[ws_gateway]
+[game_service]
+[clock_watcher]
+}
+package "Players" {
+[llm_player]
+[commentator]
+}
+queue "JetStream moves+chat+comments" as js
+database "KV clocks+status" as kv
+cloud "DeepSeek / local LLM" as llm
+[new_game_form] --> [rest_api] : create game (time control, side or random)
+[web_board] --> [rest_api] : moves
+[chat_panel] --> [rest_api] : post chat
+[chat_panel] <-- [ws_gateway] : chat + commentary live
+[tts_toggle] --> [chat_panel] : speak comments on/off
+[web_board] <-- [ws_gateway] : live events
+[playback_view] --> [rest_api] : GET replay (moves + comments per ply)
+[llm_player] --> [rest_api] : legal moves, chat
+[llm_player] --> llm : prompt
+[commentator] --> llm : prompt
+[commentator] --> [rest_api] : comment tagged with ply
+[rest_api] --> [game_service] : validate (python-chess)
+[game_service] --> js : publish / read replay
+[game_service] --> kv : clocks
+[ws_gateway] --> js : subscribe
+[clock_watcher] --> kv : deadline
+[clock_watcher] --> [game_service] : flag timeout
+@enduml
+#+END_SRC
+
 ** Lifecycle (=gamestate=)
 - Setup -> Waiting: create a game with time control and side selection.
 - Waiting -> Active: both players join; resolve a random side.
@@ -86,12 +129,42 @@ clock/status data in KV.  The WebSocket gateway subscribes to events, while
   (except in unlimited games).
 - Active -> Aborted: no first move within the configured time.
 
+#+CAPTION: Game lifecycle
+#+BEGIN_SRC plantuml :file gamestate.png
+@startuml
+[*] --> Setup
+Setup --> Waiting : create game [time control 3m/10m/1h/unlimited, side white/black/random]
+Waiting --> Active : both players joined / resolve random side
+Active --> Active : move [legal] / add increment, switch clock
+Active --> Finished : checkmate or stalemate or draw
+Active --> Finished : resign
+Active --> Finished : clock expired [not unlimited]
+Active --> Aborted : no first move in time
+Finished --> [*]
+Aborted --> [*]
+@enduml
+#+END_SRC
+
 ** Move flow (=movefw=)
 A player posts a move to =rest_api=; =game_service= validates it, reads and
 deducts the clock, publishes to JetStream with an expected last sequence, and
 updates the KV clock and deadline.  JetStream delivers the event to
 =ws_gateway=, which pushes it to the browser and the opponent LLM client.
 Optimistic concurrency prevents simultaneous moves from both succeeding.
+
+#+CAPTION: Move flow
+#+BEGIN_SRC plantuml :file movefw.png
+@startuml
+Player -> rest_api : POST move
+rest_api -> game_service : validate
+game_service -> KV : read clock, deduct time
+game_service -> JetStream : publish (expected last seq)
+game_service -> KV : update clock, deadline
+JetStream -> ws_gateway : move event
+ws_gateway -> Browser : push
+ws_gateway -> llm_player : push (opponent's turn)
+@enduml
+#+END_SRC
 
 * Implementation plan
 Work on =feature/chess-poc=.  T7 is the approval gate: the human reviews this
