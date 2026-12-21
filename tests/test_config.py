@@ -66,3 +66,18 @@ def test_failure_carries_message():
     assert r.is_nothing() and "server.port" in r.value
     assert "--config" in resolve_path(["--config"], {}).value
     assert resolve_path(["--config=x.toml"], {}).value == Path("x.toml")
+
+
+def test_malformed_profiles_and_floats():
+    assert parse_config({"llm": {"profiles": 42}}, {}).is_nothing()
+    assert parse_config({"llm": {"profiles": {"a": 1}}}, {}).is_nothing()
+    assert parse_config({"server": {"port": 8000.9}}, {}).is_nothing()
+    assert parse_config({}, {"MYCHESS_SERVER_PORT": "80.5"}).is_nothing()
+
+
+def test_profile_env_override():
+    c = parse_config({"llm": {"profiles": {"local": {"model": "a"}}}},
+                     {"MYCHESS_LLM_PROFILES_LOCAL_MODEL": "b",
+                      "MYCHESS_LLM_PROFILES_LOCAL_BASE_URL": "http://h/v1"}).value
+    assert c.llm.profiles["local"].model == "b"
+    assert c.llm.profiles["local"].base_url == "http://h/v1"

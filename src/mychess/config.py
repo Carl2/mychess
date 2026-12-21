@@ -84,6 +84,8 @@ def _coerce(typ, raw, where: str) -> Maybe:
         if typ in (int, "int"):
             if isinstance(raw, bool):
                 raise ValueError
+            if isinstance(raw, float):
+                raise ValueError
             return Just(int(raw))
         if typ in (str, "str"):
             if not isinstance(raw, str):
@@ -101,7 +103,7 @@ def _build(cls, data: Mapping, section: str, env: Mapping[str, str]) -> Maybe:
         if k not in known and not (k == "profiles" and cls is LlmConfig):
             return Maybe(f"unknown key {section}.{k}", False)
     for name, f in known.items():
-        envkey = f"MYCHESS_{section.upper()}_{name.upper()}"
+        envkey = "MYCHESS_" + f"{section}_{name}".upper().replace(".", "_").replace("-", "_")
         raw = env.get(envkey, data.get(name, None))
         if raw is None:
             continue
@@ -142,8 +144,13 @@ def parse_config(data: Mapping, env: Mapping[str, str] | None = None) -> Maybe:
         kwargs = r.value
         if cls is LlmConfig:
             profiles = {}
-            for pname, pdata in sdata.get("profiles", {}).items():
-                pr = _build(LlmProfile, pdata, f"llm.profiles.{pname}", {})
+            raw_profiles = sdata.get("profiles", {})
+            if not isinstance(raw_profiles, dict):
+                return Maybe("llm.profiles must be a table", False)
+            for pname, pdata in raw_profiles.items():
+                if not isinstance(pdata, dict):
+                    return Maybe(f"llm.profiles.{pname} must be a table", False)
+                pr = _build(LlmProfile, pdata, f"llm.profiles.{pname}", env)
                 if pr.is_nothing():
                     return pr
                 profiles[pname] = LlmProfile(**pr.value)
