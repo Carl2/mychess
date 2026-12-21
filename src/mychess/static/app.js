@@ -1,0 +1,286 @@
+"use strict";
+const $app = document.getElementById("app");
+const $player = document.getElementById("player");
+const $tts = document.getElementById("tts");
+$player.value = localStorage.getItem("mychess.player") || "";
+$player.onchange = () => localStorage.setItem("mychess.player", $player.value.trim());
+$tts.checked = localStorage.getItem("mychess.tts") === "1";   // off by default
+$tts.onchange = () => {
+  localStorage.setItem("mychess.tts", $tts.checked ? "1" : "0");
+  if (!$tts.checked && window.speechSynthesis) speechSynthesis.cancel();
+};
+const me = () => $player.value.trim();
+
+const GLYPH = {K:"♔",Q:"♕",R:"♖",B:"♗",N:"♘",P:"♙",k:"♚",q:"♛",r:"♜",b:"♝",n:"♞",p:"♟"};
+const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const el = (html) => { const t = document.createElement("template"); t.innerHTML = html.trim(); return t.content.firstChild; };
+
+async function api(path, method = "GET", body) {
+  const r = await fetch("/api" + path, {
+    method, headers: body ? {"Content-Type": "application/json"} : {},
+    body: body ? JSON.stringify(body) : undefined});
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail || r.status));
+  return data;
+}
+
+function speak(text) {
+  if (!$tts.checked || !window.speechSynthesis) return;
+  speechSynthesis.cancel();
+  speechSynthesis.speak(new SpeechSynthesisUtterance(text));
+}
+
+function fmtClock(ms) {
+  if (ms == null) return "∞";
+  ms = Math.max(0, ms);
+  const s = Math.ceil(ms / 1000), m = Math.floor(s / 60);
+  return `${m}:${String(s % 60).padStart(2, "0")}`;
+}
+
+/* ---------- board ---------- */
+function parseFen(fen) {
+  const rows = fen.split(" ")[0].split("/");
+  return rows.map(r => { const out = []; for (const c of r) /\d/.test(c) ? out.push(...Array(+c).fill(null)) : out.push(c); return out; });
+}
+const sqName = (r, c) => "abcdefgh"[c] + (8 - r);
+
+/* Board component. opts: flip, onSquare(name), selected, targets(Set), last(uci) */
+function renderBoard(host, fen, opts = {}) {
+  const grid = parseFen(fen);
+  let h = "";
+  for (let i = 0; i < 8; i++) for (let j = 0; j < 8; j++) {
+    const r = opts.flip ? 7 - i : i, c = opts.flip ? 7 - j : j;
+    const name = sqName(r, c), p = grid[r][c];
+    const cls = ["sq", (r + c) % 2 ? "d" : "l"];
+    if (opts.selected === name) cls.push("sel");
+    if (opts.last && (opts.last.slice(0, 2) === name || opts.last.slice(2, 4) === name)) cls.push("last");
+    if (opts.targets && opts.targets.has(name)) cls.push("tgt");
+    h += `<div class="${cls.join(" ")}" data-sq="${name}">${p ? `<span class="${p === p.toUpperCase() ? "pw" : "pb"}">${GLYPH[p]}</span>` : ""}</div>`;
+  }
+  host.className = "board";
+  host.innerHTML = h;
+  if (opts.onSquare) host.querySelectorAll(".sq").forEach(s => s.onclick = () => opts.onSquare(s.dataset.sq));
+}
+
+/* ---------- chat / commentary panel ---------- */
+function panelHtml() {
+  return `<div class="flex flex-col bg-slate-800 rounded p-2 h-[520px] w-full md:w-80">
+    <div class="font-semibold mb-1">Chat &amp; commentary</div>
+    <div id="log" class="flex-1 overflow-y-auto text-sm space-y-1"></div>
+    <form id="chatform" class="flex gap-1 mt-2"><input id="chattext" class="inp flex-1" placeholder="say something" autocomplete="off"><button class="btn">Send</button></form>
+  </div>`;
+}
+function logLine(ev) {
+  const log = document.getElementById("log");
+  if (!log) return;
+  let d;
+  if (ev.type === "chat") d = `<div><b>${esc(ev.author)}:</b> ${esc(ev.text)}</div>`;
+  else if (ev.type === "comment") {
+    d = `<div class="text-amber-300 italic">🎙 ${ev.final ? "Summary" : "ply " + ev.ply}: ${esc(ev.text)}</div>`;
+    speak(ev.text);
+  } else if (ev.type === "status") d = `<div class="text-slate-400">— ${esc(ev.status)}${ev.result ? " " + esc(ev.result) : ""}${ev.reason ? " (" + esc(ev.reason) + ")" : ""}</div>`;
+  else return;
+  log.insertAdjacentHTML("beforeend", d);
+  log.scrollTop = log.scrollHeight;
+}
+
+/* ---------- lobby / new_game_form ---------- */
+async function lobby() {
+  $app.innerHTML = `
+  <div class="grid md:grid-cols-2 gap-6">
+   <form id="newgame" class="bg-slate-800 rounded p-4 space-y-3">
+    <h2 class="text-lg font-semibold">New game</h2>
+    <div><label>Time control<br>
+      <select id="preset" class="inp"><option value="3m">3 min</option><option value="10m" selected>10 min</option><option value="1h">1 hour</option><option value="unlimited">Unlimited</option></select></label></div>
+    <div><label>Increment (s)<br><input id="inc" type="number" min="0" value="0" class="inp w-24"></label></div>
+    <div><label>Side<br><select id="side" class="inp"><option>white</option><option>black</option><option>random</option></select></label></div>
+    <button class="btn">Create game</button><div id="err" class="text-red-400 text-sm"></div>
+   </form>
+   <div class="bg-slate-800 rounded p-4"><h2 class="text-lg font-semibold mb-2">Games <button id="refresh" class="btn sec text-sm ml-2">refresh</button></h2><div id="games" class="space-y-1 text-sm"></div></div>
+  </div>`;
+  document.getElementById("newgame").onsubmit = async e => {
+    e.preventDefault();
+    if (!me()) { document.getElementById("err").textContent = "Enter your name first"; return; }
+    try {
+      const g = await api("/games", "POST", {player: me(), preset: val("preset"), increment: +val("inc") || 0, side: val("side")});
+      location.hash = "#/game/" + g.id;
+    } catch (x) { document.getElementById("err").textContent = x.message; }
+  };
+  const load = async () => {
+    const gs = await api("/games");
+    document.getElementById("games").innerHTML = gs.length ? gs.map(g => `
+      <div class="flex items-center gap-2 bg-slate-700 rounded p-2">
+        <span class="flex-1">${esc(g.white || "?")} vs ${esc(g.black || "?")} · ${esc(g.config.preset)}${g.config.increment ? "+" + g.config.increment : ""} · <i>${esc(g.status)}</i></span>
+        ${g.status === "waiting" ? `<a class="btn" href="#/game/${g.id}">Join</a>` : ""}
+        ${g.status === "active" ? `<a class="btn" href="#/watch/${g.id}">Watch</a>` : ""}
+        <a class="btn sec" href="#/replay/${g.id}">Replay</a></div>`).join("") : "<i>no games yet</i>";
+  };
+  document.getElementById("refresh").onclick = load;
+  await load();
+  return () => {};
+}
+const val = id => document.getElementById(id).value;
+
+/* ---------- web_board (play + spectate) ---------- */
+async function gameView(id, spectate) {
+  let g = await api("/games/" + id);
+  let recvAt = Date.now(), legal = [], sel = null, last = null, ws, timer, closed = false;
+  const iAm = () => me() && (g.white === me() ? "white" : g.black === me() ? "black" : null);
+
+  if (!spectate && g.status === "waiting" && me() && !iAm()) {
+    try { g = await api(`/games/${id}/join`, "POST", {player: me()}); } catch (x) { console.warn(x.message); }
+  }
+  $app.innerHTML = `<div class="flex flex-col md:flex-row gap-4 items-start">
+    <div><div id="top" class="flex justify-between mb-1"></div><div id="board"></div><div id="bot" class="flex justify-between mt-1"></div>
+      <div id="info" class="mt-2 text-sm"></div><div id="err" class="text-red-400 text-sm"></div>
+      <div class="mt-2 space-x-2"><button id="resign" class="btn sec">Resign</button><a class="btn sec" href="#/replay/${id}">Replay</a></div></div>
+    ${panelHtml()}</div>`;
+  const flip = () => iAm() === "black";
+  const clockBox = side => {
+    const c = g.clock, active = g.status === "active" && c && c.running && c.turn === side;
+    let ms = c && (side === "white" ? c.white_ms : c.black_ms);
+    if (c && c.turn === side && c.running && ms != null && g.status === "active") ms = c.remaining_ms - (Date.now() - recvAt);
+    return `<div class="clock px-3 rounded ${active ? "active" : "bg-slate-700"}">${side[0].toUpperCase()}: ${esc(g[side] || "?")} ${fmtClock(ms)}</div>`;
+  };
+  const myTurn = () => g.status === "active" && iAm() && g.clock && g.clock.turn === iAm();
+
+  function draw() {
+    const targets = new Set(legal.filter(m => sel && m.uci.startsWith(sel)).map(m => m.uci.slice(2, 4)));
+    renderBoard(document.getElementById("board"), g.fen, {flip: flip(), selected: sel, targets, last, onSquare: click});
+    const [t, b] = flip() ? ["white", "black"] : ["black", "white"];
+    document.getElementById("top").innerHTML = clockBox(t);
+    document.getElementById("bot").innerHTML = clockBox(b);
+    document.getElementById("info").textContent =
+      g.status === "finished" ? `Finished ${g.result} (${g.reason})` :
+      g.status === "waiting" ? "Waiting for an opponent…" :
+      g.status === "aborted" ? "Aborted" :
+      spectate || !iAm() ? "Spectating" : myTurn() ? "Your move" : "Opponent's move";
+    document.getElementById("resign").style.display = g.status === "active" && iAm() ? "" : "none";
+  }
+  async function refresh() {
+    g = await api("/games/" + id); recvAt = Date.now();
+    legal = myTurn() ? (await api(`/games/${id}/legal-moves`)).moves : [];
+    sel = null; draw();
+  }
+  async function click(sq) {
+    if (!myTurn()) return;
+    if (sel) {
+      const cands = legal.filter(m => m.uci.slice(0, 4) === sel + sq);
+      if (cands.length) {
+        let mv = cands[0].uci;
+        if (cands.length > 1) {   // promotion
+          const p = (prompt("Promote to q, r, b or n?", "q") || "q").toLowerCase();
+          mv = sel + sq + ("qrbn".includes(p) ? p : "q");
+        }
+        try { await api(`/games/${id}/moves`, "POST", {player: me(), move: mv}); last = mv; document.getElementById("err").textContent = ""; }
+        catch (x) { document.getElementById("err").textContent = x.message; }
+        sel = null; draw(); return;
+      }
+    }
+    sel = legal.some(m => m.uci.startsWith(sq)) ? sq : null; draw();
+  }
+  document.getElementById("resign").onclick = async () => {
+    if (confirm("Resign?")) try { await api(`/games/${id}/resign`, "POST", {player: me()}); } catch (x) { document.getElementById("err").textContent = x.message; }
+  };
+  document.getElementById("chatform").onsubmit = async e => {
+    e.preventDefault();
+    const t = document.getElementById("chattext");
+    if (!t.value.trim()) return;
+    if (!me()) { document.getElementById("err").textContent = "Enter your name to chat"; return; }
+    try { await api(`/games/${id}/chat`, "POST", {player: me(), text: t.value}); t.value = ""; } catch (x) { document.getElementById("err").textContent = x.message; }
+  };
+
+  // history into the log
+  api(`/games/${id}/replay`).then(r => {
+    r.chat.forEach(logLine);
+    r.plies.forEach(p => p.comments.forEach(c => { const s = $tts.checked; logLine({...c}); }));
+  }).catch(() => {});
+
+  function connect() {
+    if (closed) return;
+    ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/games/${id}`);
+    ws.onmessage = async m => {
+      const ev = JSON.parse(m.data);
+      if (ev.type === "error") { document.getElementById("err").textContent = ev.message; return; }
+      if (ev.type === "move") last = ev.uci;
+      logLine(ev);
+      if (ev.type === "move" || ev.type === "status") await refresh().catch(() => {});
+    };
+    ws.onclose = () => { if (!closed) setTimeout(connect, 2000); };
+  }
+  await refresh();
+  if (g.status === "waiting") { /* a status event will arrive when someone joins */ }
+  connect();
+  timer = setInterval(draw_clocks, 500);
+  function draw_clocks() {
+    if (g.status !== "active") return;
+    const [t, b] = flip() ? ["white", "black"] : ["black", "white"];
+    document.getElementById("top").innerHTML = clockBox(t);
+    document.getElementById("bot").innerHTML = clockBox(b);
+  }
+  return () => { closed = true; clearInterval(timer); if (ws) ws.close(); };
+}
+
+/* ---------- playback_view ---------- */
+async function replayView(id) {
+  const r = await api(`/games/${id}/replay`);
+  const plies = r.plies;           // index == ply; plies[0] is the start
+  const startFen = r.game.start_fen;
+  let i = 0, playing = null;
+  $app.innerHTML = `<div class="flex flex-col md:flex-row gap-4 items-start">
+    <div><div id="board"></div>
+     <div class="mt-2 space-x-1"><button class="btn sec" id="first">⏮</button><button class="btn sec" id="prev">◀</button>
+      <button class="btn" id="play">▶ Play</button><button class="btn sec" id="next">▶</button><button class="btn sec" id="lastb">⏭</button>
+      <span id="pos" class="ml-2 text-sm"></span></div>
+     <div id="info" class="text-sm mt-1"></div></div>
+    <div class="flex flex-col bg-slate-800 rounded p-2 h-[520px] w-full md:w-80">
+      <div class="font-semibold">Moves</div><div id="moves" class="text-sm mb-2 max-h-40 overflow-y-auto"></div>
+      <div class="font-semibold">Commentary for this move</div><div id="cmt" class="flex-1 overflow-y-auto text-sm text-amber-300 italic"></div>
+    </div></div>`;
+  const fenAt = k => k === 0 ? startFen : plies[k].move.fen;
+  function show(k) {
+    i = Math.max(0, Math.min(plies.length - 1, k));
+    const p = plies[i];
+    renderBoard(document.getElementById("board"), fenAt(i), {last: p.move && p.move.uci});
+    document.getElementById("pos").textContent = `ply ${i} / ${plies.length - 1}`;
+    document.getElementById("info").textContent = i === plies.length - 1 && r.game.result ? `Result ${r.game.result} (${r.game.reason})` : (p.move ? p.move.san : "start");
+    const cs = p.comments.map(c => `<p>${esc(c.text)}</p>`).join("") || `<p class="text-slate-500 not-italic">no comment</p>`;
+    const fin = i === plies.length - 1 ? r.final_comments.map(c => `<p class="text-green-300">Summary: ${esc(c.text)}</p>`).join("") : "";
+    document.getElementById("cmt").innerHTML = cs + fin;
+    document.querySelectorAll("#moves span").forEach(s => s.classList.toggle("bg-blue-700", +s.dataset.p === i));
+    if (p.comments.length) speak(p.comments.map(c => c.text).join(" "));
+  }
+  document.getElementById("moves").innerHTML = plies.slice(1).map(p =>
+    `<span data-p="${p.ply}" class="cursor-pointer px-1 rounded inline-block">${p.ply % 2 ? Math.ceil(p.ply / 2) + ". " : ""}${esc(p.move ? p.move.san : "?")}</span>`).join(" ");
+  document.querySelectorAll("#moves span").forEach(s => s.onclick = () => { stop(); show(+s.dataset.p); });
+  const stop = () => { if (playing) { clearInterval(playing); playing = null; document.getElementById("play").textContent = "▶ Play"; } };
+  document.getElementById("first").onclick = () => { stop(); show(0); };
+  document.getElementById("prev").onclick = () => { stop(); show(i - 1); };
+  document.getElementById("next").onclick = () => { stop(); show(i + 1); };
+  document.getElementById("lastb").onclick = () => { stop(); show(plies.length - 1); };
+  document.getElementById("play").onclick = () => {
+    if (playing) return stop();
+    document.getElementById("play").textContent = "⏸ Pause";
+    playing = setInterval(() => { if (i >= plies.length - 1) stop(); else show(i + 1); }, 1500);
+  };
+  show(0);
+  return stop;
+}
+
+/* ---------- router ---------- */
+let cleanup = () => {};
+async function route() {
+  cleanup(); cleanup = () => {};
+  if (window.speechSynthesis) speechSynthesis.cancel();
+  const [, kind, id] = location.hash.split("/");
+  try {
+    cleanup = (kind === "game" ? await gameView(id, false)
+      : kind === "watch" ? await gameView(id, true)
+      : kind === "replay" ? await replayView(id)
+      : await lobby()) || (() => {});
+  } catch (x) {
+    $app.innerHTML = `<div class="text-red-400">${esc(x.message)}</div><a href="#/" class="underline">back</a>`;
+  }
+}
+window.addEventListener("hashchange", route);
+route();

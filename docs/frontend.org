@@ -1,0 +1,20 @@
+#+TITLE: Frontend
+
+Plain HTML/JS/CSS in =src/mychess/static/=, served by FastAPI at =/=. Tailwind from CDN; the board is a
+self-made CSS grid with unicode pieces (no chessground, no build step).
+
+* Routes (hash based)
+| =#/=            | new game form (presets, increment, side) and game list |
+| =#/game/<id>=   | play (joins a waiting game with your name), board, clocks, chat panel |
+| =#/watch/<id>=  | spectator mode (live via WS, no moves) |
+| =#/replay/<id>= | step through =GET /replay=, per-ply commentary |
+
+Name and TTS toggle live in localStorage (TTS off by default, speaks comments via speechSynthesis).
+
+* Manual test notes
+1. Start nats + =python -m mychess=, open two browsers (names alice, bob).
+2. alice creates a 3 min game; bob opens the game list and Joins. Play moves by clicking; clocks tick.
+3. A third tab on =#/watch/<id>= follows live; chat appears in the panel beside the board.
+4. =POST /api/games/<id>/comments= shows up live as commentary; enable TTS to hear it.
+5. Replay: step with the buttons or click a move; comment of each ply is shown.
+Not tested in a real browser by the developer bot (no browser available).

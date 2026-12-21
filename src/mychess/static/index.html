@@ -1,1 +1,22 @@
-<!doctype html><title>mychess</title><p>mychess</p>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>mychess</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body class="bg-slate-900 text-slate-100 min-h-screen">
+<header class="p-3 bg-slate-800 flex items-center gap-4">
+  <a href="#/" class="font-bold text-xl">♞ mychess</a>
+  <label class="text-sm ml-auto">Name
+    <input id="player" class="bg-slate-700 rounded px-2 py-1 w-32" placeholder="your name"></label>
+  <label class="text-sm flex items-center gap-1" title="Speak commentary aloud">
+    <input type="checkbox" id="tts"> TTS</label>
+</header>
+<main id="app" class="p-4 max-w-6xl mx-auto"></main>
+<script src="app.js"></script>
+</body>
+</html>
