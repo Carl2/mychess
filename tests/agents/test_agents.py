@@ -130,9 +130,10 @@ async def test_latest_wins_cancels_stale_comment():
 
     q = asyncio.Queue()
     mv = lambda n: {"type": "move", "ply": n, "san": "e4", "fen": "f"}
+    task = asyncio.create_task(commentator.run(api, llm, events_from(q), "g1"))
     for ev in (mv(1), mv(2), None):
         q.put_nowait(ev)
-    task = asyncio.create_task(commentator.run(api, llm, events_from(q), "g1"))
+        await asyncio.sleep(0.1)
     await task
     await asyncio.sleep(0.05)
     assert cancelled == [1]
@@ -144,12 +145,13 @@ async def test_every_nth_throttle():
     log = []
     api = api_stub({("POST", "/api/games/g1/comments"): {}}, log)
     q = asyncio.Queue()
+    task = asyncio.create_task(commentator.run(
+        api, scripted(["a", "b", "c"]), events_from(q), "g1", every_nth=2))
     for n in (1, 2, 3, 4):
         q.put_nowait({"type": "move", "ply": n, "san": "e4", "fen": "f"})
-        await asyncio.sleep(0.02)
+        await asyncio.sleep(0.2)
     q.put_nowait(None)
-    await commentator.run(api, scripted(["a", "b", "c"]), events_from(q), "g1", every_nth=2)
-    await asyncio.sleep(0.02)
+    await task
     assert [b["ply"] for k, b in log if k[1].endswith("/comments")] == [2, 4]
 
 
