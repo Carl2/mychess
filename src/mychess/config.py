@@ -180,7 +180,13 @@ def _read(path: Path) -> Maybe:
         return Maybe(f"cannot read {path}: {e}", False)
 
 
+def _parse_with(env: Mapping[str, str] | None):
+    def step(data: Mapping) -> Maybe:
+        return parse_config(data, env)
+    return step
+
+
 def load_config(path: Path | None = None, env: Mapping[str, str] | None = None,
                 argv: list[str] | None = None) -> Maybe:
     p = Just(path) if path is not None else resolve_path(argv, env)
-    return p.bind(_read).bind(lambda data: parse_config(data, env))
+    return p.bind(_read).bind(_parse_with(env))

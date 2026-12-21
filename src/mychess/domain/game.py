@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import random
+from typing import Callable
 from dataclasses import dataclass, replace
 from enum import Enum
 
@@ -67,27 +68,30 @@ def _active(g: Game) -> Maybe:
     return Just(g) if g.status is GameStatus.ACTIVE else Maybe("game is not active", False)
 
 
-def _parse(board: chess.Board, text: str) -> Maybe:
-    try:
-        return Just(board.parse_uci(text))
-    except ValueError:
-        pass
-    try:
-        return Just(board.parse_san(text))
-    except ValueError:
+def _parse(text: str) -> Callable[[Game], Maybe]:
+    def step(g: Game) -> Maybe:
+        board = chess.Board(g.fen)
+        for parser in (board.parse_uci, board.parse_san):
+            try:
+                return Just(parser(text))
+            except ValueError:
+                continue
         return Maybe(f"illegal or unparsable move: {text}", False)
+    return step
 
 
-def _turn_check(g: Game, player: str) -> Maybe:
-    turn_player = g.white if g.fen.split()[1] == "w" else g.black
-    return Just(g) if player == turn_player else Maybe("not your turn", False)
+def _turn_check(player: str) -> Callable[[Game], Maybe]:
+    def step(g: Game) -> Maybe:
+        turn_player = g.white if g.fen.split()[1] == "w" else g.black
+        return Just(g) if player == turn_player else Maybe("not your turn", False)
+    return step
 
 
 def validate_move(g: Game, player: str, text: str) -> Maybe:
     """Just(chess.Move) if the move is legal for player now."""
     return (_active(g)
-            .bind(lambda g: _turn_check(g, player))
-            .bind(lambda g: _parse(chess.Board(g.fen), text)))
+            .bind(_turn_check(player))
+            .bind(_parse(text)))
 
 
 def _outcome(b: chess.Board):
@@ -97,11 +101,16 @@ def _outcome(b: chess.Board):
     return o.result(), o.termination.name.lower()
 
 
-def play_move(g: Game, player: str, text: str, now_ms: int = 0) -> Maybe:
-    """Just((new_game, MoveEvent)). Flags the mover if their clock ran out."""
-    def apply(move: chess.Move) -> Maybe:
+def _clock_ok(g: Game, now_ms: int) -> Callable[[chess.Move], Maybe]:
+    def step(move: chess.Move) -> Maybe:
         if g.clock and expired(g.clock, now_ms):
             return Maybe("clock expired", False)
+        return Just(move)
+    return step
+
+
+def _apply(g: Game, now_ms: int) -> Callable[[chess.Move], Maybe]:
+    def step(move: chess.Move) -> Maybe:
         b = chess.Board(g.fen)
         san = b.san(move)
         b.push(move)
@@ -111,11 +120,18 @@ def play_move(g: Game, player: str, text: str, now_ms: int = 0) -> Maybe:
         if res:
             ng = replace(ng, status=GameStatus.FINISHED, result=res, reason=reason)
         return Just((ng, MoveEvent(g.id, ng.ply, move.uci(), san, ng.fen, now_ms)))
-    return validate_move(g, player, text).bind(apply)
+    return step
 
 
-def resign(g: Game, player: str) -> Maybe:
-    def go(g: Game) -> Maybe:
+def play_move(g: Game, player: str, text: str, now_ms: int = 0) -> Maybe:
+    """Just((new_game, MoveEvent)). Rejects the move if the mover's clock ran out."""
+    return (validate_move(g, player, text)
+            .bind(_clock_ok(g, now_ms))
+            .bind(_apply(g, now_ms)))
+
+
+def _finish(player: str) -> Callable[[Game], Maybe]:
+    def step(g: Game) -> Maybe:
         if player == g.white:
             res = "0-1"
         elif player == g.black:
@@ -123,21 +139,31 @@ def resign(g: Game, player: str) -> Maybe:
         else:
             return Maybe("not a player in this game", False)
         return Just(replace(g, status=GameStatus.FINISHED, result=res, reason="resign"))
-    return _active(g).bind(go)
+    return step
 
 
-def flag_timeout(g: Game, now_ms: int) -> Maybe:
-    def go(g: Game) -> Maybe:
+def resign(g: Game, player: str) -> Maybe:
+    return _active(g).bind(_finish(player))
+
+
+def _flag(now_ms: int) -> Callable[[Game], Maybe]:
+    def step(g: Game) -> Maybe:
         if g.clock is None or not expired(g.clock, now_ms):
             return Maybe("clock not expired", False)
         res = "0-1" if g.clock.turn == "white" else "1-0"
         return Just(replace(g, status=GameStatus.FINISHED, result=res, reason="timeout"))
-    return _active(g).bind(go)
+    return step
+
+
+def flag_timeout(g: Game, now_ms: int) -> Maybe:
+    return _active(g).bind(_flag(now_ms))
+
+
+def _abort(g: Game) -> Maybe:
+    if g.ply > 0:
+        return Maybe("first move already played", False)
+    return Just(replace(g, status=GameStatus.ABORTED, reason="no_first_move"))
 
 
 def abort_no_first_move(g: Game) -> Maybe:
-    def go(g: Game) -> Maybe:
-        if g.ply > 0:
-            return Maybe("first move already played", False)
-        return Just(replace(g, status=GameStatus.ABORTED, reason="no_first_move"))
-    return _active(g).bind(go)
+    return _active(g).bind(_abort)
