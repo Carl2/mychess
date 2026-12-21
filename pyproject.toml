@@ -4,7 +4,15 @@ version = "0.1.0"
 description = "Chess platform for humans and AI"
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = ["fastapi", "uvicorn", "nats-py", "python-chess", "httpx", "pymonad"]
+dependencies = [
+    "fastapi",
+    "uvicorn",
+    "nats-py",
+    "python-chess",
+    "httpx",
+    "pymonad",
+    "websockets>=17.4",
+]
 
 [dependency-groups]
 dev = ["pytest", "pytest-asyncio"]
