@@ -51,6 +51,14 @@ class CommentatorConfig:
 
 
 @dataclass(frozen=True)
+class TtsConfig:
+    enabled: bool = True
+    url: str = "https://api.deepseek.com/v1/tools/tts"
+    api_key_env: str = "DEEPSEEK_API_KEY"
+    voice_id: str = "stella"  # stella | tide
+
+
+@dataclass(frozen=True)
 class GameDefaults:
     time_preset: str = "10m"
     increment: int = 0
@@ -63,11 +71,12 @@ class Config:
     nats: NatsConfig = field(default_factory=NatsConfig)
     llm: LlmConfig = field(default_factory=LlmConfig)
     commentator: CommentatorConfig = field(default_factory=CommentatorConfig)
+    tts: TtsConfig = field(default_factory=TtsConfig)
     game: GameDefaults = field(default_factory=GameDefaults)
 
 
 _SECTIONS = {"server": ServerConfig, "nats": NatsConfig, "llm": LlmConfig,
-             "commentator": CommentatorConfig, "game": GameDefaults}
+             "commentator": CommentatorConfig, "tts": TtsConfig, "game": GameDefaults}
 
 
 def _coerce(typ, raw, where: str) -> Maybe:

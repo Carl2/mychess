@@ -35,6 +35,9 @@ class GameService:
     async def get_game(self, gid: str) -> Maybe:
         return (await self.store.get_game(gid)).map(lambda r: r[0])
 
+    async def delete_game(self, gid: str) -> Maybe:
+        return await self.store.delete_game(gid)
+
     async def _commit(self, g: Game, seq: int, rev: int, ev) -> Maybe:
         """Publish ev (CAS on seq), then store g (CAS on rev); Just(new seq, rev)."""
         async def put(new_seq):
@@ -49,9 +52,10 @@ class GameService:
     async def join(self, gid: str, player: str) -> Maybe:
         async def step(r):
             g, seq, rev = r
-            async def put(ng):
-                return (await self.store.put_game(ng, seq, rev)).map(lambda _: ng)
-            return await abind(join(g, player, self.now()), put)
+            async def start(ng):
+                ev = StatusEvent(ng.id, ng.status.value, None, None, self.now())
+                return (await self._commit(ng, seq, rev, ev)).map(lambda _: ng)
+            return await abind(join(g, player, self.now()), start)
         return await abind(await self.store.get_game(gid), step)
 
     async def play_move(self, gid: str, player: str, text: str) -> Maybe:

@@ -36,10 +36,16 @@ async def test_play_and_replay(svc):
     assert (await svc.play_move(gid, "bob", "e7e5")).is_just()
     assert (await svc.post_comment(gid, 1, "king pawn")).is_just()
     ev = (await svc.get_replay(gid)).value
-    assert [e.type for e in ev] == ["move", "chat", "move", "comment"]
+    assert [e.type for e in ev] == ["status", "move", "chat", "move", "comment"]
     assert [e.uci for e in ev if e.type == "move"] == ["e2e4", "e7e5"]
     g = (await svc.get_game(gid)).value
     assert g.ply == 2 and g.clock.turn == "white"
+
+
+async def test_join_publishes_active_status(svc):
+    gid = await started(svc)
+    ev = (await svc.get_replay(gid)).value
+    assert ev[0].type == "status" and ev[0].status == "active"
 
 
 async def test_concurrent_moves_one_wins(svc):
@@ -81,3 +87,13 @@ async def test_checkmate_publishes_status(svc):
 
 async def test_unknown_game(svc):
     assert (await svc.get_replay("nope")).is_nothing()
+
+
+async def test_delete_game(svc):
+    gid = await started(svc)
+    await svc.play_move(gid, "alice", "e2e4")
+    assert (await svc.delete_game(gid)).is_just()
+    assert (await svc.get_game(gid)).is_nothing()
+    assert gid not in [g.id for g in await svc.store.list_games()]
+    assert (await svc.delete_game(gid)).is_nothing()
+    assert (await svc.get_replay(gid)).is_nothing()

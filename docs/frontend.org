@@ -9,7 +9,7 @@ self-made CSS grid with unicode pieces (no chessground, no build step).
 | =#/watch/<id>=  | spectator mode (live via WS, no moves) |
 | =#/replay/<id>= | step through =GET /replay=, per-ply commentary |
 
-Name and TTS toggle live in localStorage (TTS off by default, speaks comments via speechSynthesis).
+Name and TTS toggle live in localStorage (TTS off by default, speaks comments via =POST /api/tts= (DeepSeek TTS), falling back to speechSynthesis).
 
 * Manual test notes
 1. Start nats + =python -m mychess=, open two browsers (names alice, bob).

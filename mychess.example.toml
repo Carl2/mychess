@@ -22,6 +22,12 @@ enabled = true
 every_nth = 1
 profile = ""        # empty = use [llm]
 
+[tts]               # spoken commentary, proxied by the server (the key never reaches the browser)
+enabled = true
+url = "https://api.deepseek.com/v1/tools/tts"
+api_key_env = "DEEPSEEK_API_KEY"   # NAME of the env var holding the key, read by the app server
+voice_id = "stella"                # stella | tide
+
 [game]
 time_preset = "10m" # 3m | 10m | 1h | unlimited
 increment = 0

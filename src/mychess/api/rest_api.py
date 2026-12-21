@@ -98,6 +98,11 @@ async def join_game(gid: str, body: JoinReq, request: Request):
     return game_json(unwrap(await svc.join(gid, current_player(body.player))), svc.now())
 
 
+@router.delete("/games/{gid}", status_code=204, summary="Delete a game and its history")
+async def delete_game(gid: str, request: Request):
+    unwrap(await _svc(request).delete_game(gid))
+
+
 @router.post("/games/{gid}/moves", summary="Play a move (UCI or SAN)")
 async def post_move(gid: str, body: MoveReq, request: Request):
     svc = _svc(request)

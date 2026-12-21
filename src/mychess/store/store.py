@@ -8,7 +8,7 @@ from urllib.parse import urlparse
 import nats
 from pymonad.maybe import Just, Maybe
 from nats.js.api import StreamConfig
-from nats.js.errors import APIError, KeyWrongLastSequenceError, NotFoundError
+from nats.js.errors import APIError, KeyWrongLastSequenceError, NoKeysError, NotFoundError
 
 from mychess.config import NatsConfig
 from mychess.domain import Game
@@ -112,10 +112,19 @@ class Store:
         except KeyWrongLastSequenceError:
             return Maybe(CONFLICT, False)
 
+    async def delete_game(self, gid: str) -> Maybe:
+        """Remove the game's state and all its events; Just(gid) or unknown game."""
+        r = await self.get_game(gid)
+        if r.is_nothing():
+            return r
+        await self.js.purge_stream(self.stream, subject=f"game.{gid}.>")
+        await self.kv.purge(gid)
+        return Just(gid)
+
     async def list_games(self) -> list[Game]:
         try:
             keys = await self.kv.keys()
-        except NotFoundError:
+        except (NotFoundError, NoKeysError):
             return []
         out = []
         for k in keys:

@@ -9,8 +9,9 @@ from the design.
 The browser uses plain HTML, JavaScript and CSS, a Unicode-piece grid, and
 Tailwind from a CDN. FastAPI serves it and accepts game actions over REST. A
 WebSocket forwards live events to browsers and agents. Playback obtains moves,
-comments and chat from REST. The browser has an off-by-default speech toggle
-using `speechSynthesis` where available.
+comments and chat from REST. The browser has an off-by-default speech toggle that
+plays audio from `POST /api/tts` (a server-side proxy to the DeepSeek TTS API),
+falling back to `speechSynthesis`.
 
 The game service uses python-chess to validate moves and detect automatic game
 endings. It persists events with NATS JetStream and game snapshots with NATS KV.

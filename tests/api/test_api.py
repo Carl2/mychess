@@ -51,6 +51,15 @@ def test_flow_and_replay(env):
     assert "/api/games/{gid}/moves" in c.get("/openapi.json").json()["paths"]
 
 
+def test_delete_game(env):
+    c, _, _ = env
+    gid = start(c)
+    assert c.delete(f"/api/games/{gid}").status_code == 204
+    assert c.get(f"/api/games/{gid}").status_code == 404
+    assert gid not in [g["id"] for g in c.get("/api/games").json()]
+    assert c.delete(f"/api/games/{gid}").status_code == 404
+
+
 def test_move_validation_errors(env):
     c, _, _ = env
     gid = start(c)

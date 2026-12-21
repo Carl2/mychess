@@ -29,6 +29,19 @@ join, or use the watch and replay links. For testing, use separate browser
 profiles so the stored player names do not overwrite each other. Tailwind is
 loaded from a CDN. See [frontend notes](frontend.org) for a manual checklist.
 
+### Start script
+
+`./start.sh` does the steps above: it reuses a NATS server already listening on
+`:4222` (otherwise starts one with JetStream under `~/.local/share/mychess-nats`),
+creates `mychess.toml` from the example if missing, and runs the app. Export
+`DEEPSEEK_API_KEY` first. Logs go to `.run/`.
+
+```sh
+./start.sh                       # NATS + web app
+./start.sh llm GAME_ID           # LLM player (black, name DeepSeek) + commentator
+./start.sh llm GAME_ID --name Local --profile local --no-comments
+```
+
 ## Configuration
 
 The app and agents read `--config PATH`, then `MYCHESS_CONFIG`, then
@@ -45,6 +58,15 @@ seconds and applies after joining, even for unlimited games. `commentator.every_
 selects commentary plies, and `commentator.profile` selects a named profile.
 `commentator.enabled` is parsed but does not start or stop a process: start the
 commentator CLI explicitly.
+
+`[tts]` configures spoken commentary. When the **TTS** checkbox is on, the
+browser posts each comment to `POST /api/tts`, and the app server forwards it to
+the DeepSeek text-to-speech API (`voice_id` `stella` or `tide`) and returns WAV
+audio. The key is read by the *app server* from the variable named by
+`tts.api_key_env` (default `DEEPSEEK_API_KEY`), so export it in the terminal that
+runs `python -m mychess`. If the endpoint fails, the browser falls back to its
+built-in `speechSynthesis`. Set `tts.enabled = false` to turn the endpoint off.
+Text is limited to 2000 characters per request.
 
 **Security:** no authentication or authorization is implemented. Anyone
 who can reach the API can act as any player, send chat and comments, or resign

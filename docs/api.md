@@ -17,6 +17,7 @@ must be nonempty.
 | `POST /games/{id}/join` | `{"player":"Bob"}` | Assign second side and start game. |
 | `POST /games/{id}/moves` | `{"player":"Alice","move":"e2e4"}` | Validate a UCI or SAN move; returns `{ "move": event, "game": snapshot }`. |
 | `POST /games/{id}/resign` | `{"player":"Alice"}` | Finish an active game; returns snapshot. |
+| `DELETE /games/{id}` | none | Delete the game and its event history (any status); `204`, or `404` if unknown. No authorization. |
 | `POST /games/{id}/chat` | `{"player":"Alice","text":"Hello"}` | Publish chat event, HTTP 201. |
 | `POST /games/{id}/comments` | `{"ply":1,"text":"Good move","final":false}` | Publish commentary event, HTTP 201; `final` defaults to false. |
 | `GET /games/{id}/replay` | — | Game, `plies`, `chat`, `final_comments`, and latest terminal `status` or null. Each ply has a move and comments; ply 0 represents the starting position. |

@@ -7,7 +7,7 @@ $player.onchange = () => localStorage.setItem("mychess.player", $player.value.tr
 $tts.checked = localStorage.getItem("mychess.tts") === "1";   // off by default
 $tts.onchange = () => {
   localStorage.setItem("mychess.tts", $tts.checked ? "1" : "0");
-  if (!$tts.checked && window.speechSynthesis) speechSynthesis.cancel();
+  if (!$tts.checked) stopSpeech();
 };
 const me = () => $player.value.trim();
 
@@ -24,10 +24,28 @@ async function api(path, method = "GET", body) {
   return data;
 }
 
-function speak(text) {
-  if (!$tts.checked || !window.speechSynthesis) return;
-  speechSynthesis.cancel();
-  speechSynthesis.speak(new SpeechSynthesisUtterance(text));
+let ttsAudio = null, ttsCtl = null;
+function stopSpeech() {
+  if (ttsCtl) ttsCtl.abort();
+  if (ttsAudio) { ttsAudio.pause(); ttsAudio = null; }
+  if (window.speechSynthesis) speechSynthesis.cancel();
+}
+async function speak(text) {
+  if (!$tts.checked) return;
+  stopSpeech();
+  const ctl = ttsCtl = new AbortController();
+  try {
+    const r = await fetch("/api/tts", {method: "POST", signal: ctl.signal,
+      headers: {"Content-Type": "application/json"}, body: JSON.stringify({text})});
+    if (!r.ok) throw new Error("tts " + r.status);
+    const a = ttsAudio = new Audio(URL.createObjectURL(await r.blob()));
+    a.onended = () => URL.revokeObjectURL(a.src);
+    await a.play();
+  } catch (x) {
+    if (ctl.signal.aborted) return;
+    console.warn("DeepSeek TTS failed, using browser speech:", x.message);
+    if (window.speechSynthesis) speechSynthesis.speak(new SpeechSynthesisUtterance(text));
+  }
 }
 
 function fmtClock(ms) {
@@ -96,7 +114,7 @@ async function lobby() {
     <div><label>Side<br><select id="side" class="inp"><option>white</option><option>black</option><option>random</option></select></label></div>
     <button class="btn">Create game</button><div id="err" class="text-red-400 text-sm"></div>
    </form>
-   <div class="bg-slate-800 rounded p-4"><h2 class="text-lg font-semibold mb-2">Games <button id="refresh" class="btn sec text-sm ml-2">refresh</button></h2><div id="games" class="space-y-1 text-sm"></div></div>
+   <div class="bg-slate-800 rounded p-4"><h2 class="text-lg font-semibold mb-2">Games <button id="refresh" class="btn sec text-sm ml-2">refresh</button> <button id="clear" class="btn sec text-sm ml-1" title="Delete all games that are not active">clear stale</button></h2><div id="games" class="space-y-1 text-sm"></div></div>
   </div>`;
   document.getElementById("newgame").onsubmit = async e => {
     e.preventDefault();
@@ -113,9 +131,22 @@ async function lobby() {
         <span class="flex-1">${esc(g.white || "?")} vs ${esc(g.black || "?")} · ${esc(g.config.preset)}${g.config.increment ? "+" + g.config.increment : ""} · <i>${esc(g.status)}</i></span>
         ${g.status === "waiting" ? `<a class="btn" href="#/game/${g.id}">Join</a>` : ""}
         ${g.status === "active" ? `<a class="btn" href="#/watch/${g.id}">Watch</a>` : ""}
-        <a class="btn sec" href="#/replay/${g.id}">Replay</a></div>`).join("") : "<i>no games yet</i>";
+        <a class="btn sec" href="#/replay/${g.id}">Replay</a>
+        <button class="btn sec" data-del="${g.id}" data-status="${g.status}" title="Delete this game">✕</button></div>`).join("") : "<i>no games yet</i>";
+    document.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => {
+      if (b.dataset.status === "active" && !confirm("This game is still active. Delete it?")) return;
+      try { await api("/games/" + b.dataset.del, "DELETE"); } catch (x) { document.getElementById("err").textContent = x.message; }
+      await load();
+    });
   };
   document.getElementById("refresh").onclick = load;
+  document.getElementById("clear").onclick = async () => {
+    const stale = (await api("/games")).filter(g => g.status !== "active");
+    if (!stale.length) { document.getElementById("err").textContent = "No stale games"; return; }
+    if (!confirm(`Delete ${stale.length} game(s) that are waiting, finished or aborted?`)) return;
+    await Promise.allSettled(stale.map(g => api("/games/" + g.id, "DELETE")));
+    await load();
+  };
   await load();
   return () => {};
 }
@@ -271,7 +302,7 @@ async function replayView(id) {
 let cleanup = () => {};
 async function route() {
   cleanup(); cleanup = () => {};
-  if (window.speechSynthesis) speechSynthesis.cancel();
+  stopSpeech();
   const [, kind, id] = location.hash.split("/");
   try {
     cleanup = (kind === "game" ? await gameView(id, false)
