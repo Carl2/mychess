@@ -2,37 +2,41 @@
 from __future__ import annotations
 
 from dataclasses import asdict
+from typing import Annotated
 
 import chess
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 
-from mychess.domain import (Game, make_config, remaining_ms)
+from mychess.domain import (Game, GameStatus, make_config, remaining_ms)
 from mychess.domain.game import _board
+from . import clock_watcher
 from .deps import current_player
+
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 router = APIRouter(prefix="/api")
 
 
 class CreateGame(BaseModel):
-    player: str = Field(min_length=1)
+    player: Name
     preset: str | None = None
     increment: int | None = None
     side: str = "white"
 
 
 class JoinReq(BaseModel):
-    player: str = Field(min_length=1)
+    player: Name
 
 
 class MoveReq(BaseModel):
-    player: str = Field(min_length=1)
-    move: str = Field(min_length=1, description="UCI or SAN")
+    player: Name
+    move: Name
 
 
 class ChatReq(BaseModel):
-    player: str = Field(min_length=1)
-    text: str = Field(min_length=1)
+    player: Name
+    text: Name
 
 
 class CommentReq(BaseModel):
@@ -97,6 +101,11 @@ async def join_game(gid: str, body: JoinReq, request: Request):
 @router.post("/games/{gid}/moves", summary="Play a move (UCI or SAN)")
 async def post_move(gid: str, body: MoveReq, request: Request):
     svc = _svc(request)
+    g0 = unwrap(await svc.get_game(gid))
+    ended = await clock_watcher.check_game(
+        svc, request.app.state.config.game.first_move_timeout, g0)
+    if ended.is_just():
+        raise HTTPException(409, "conflict: game ended by clock before this move")
     g, ev = unwrap(await svc.play_move(gid, current_player(body.player), body.move))
     return {"move": asdict(ev), "game": game_json(g, svc.now())}
 
@@ -116,8 +125,13 @@ async def chat(gid: str, body: ChatReq, request: Request):
 @router.post("/games/{gid}/comments", status_code=201,
              summary="Post a commentary text tagged with a ply")
 async def comment(gid: str, body: CommentReq, request: Request):
-    return asdict(unwrap(await _svc(request).post_comment(
-        gid, body.ply, body.text, body.final)))
+    svc = _svc(request)
+    g = unwrap(await svc.get_game(gid))
+    if body.final and g.status not in (GameStatus.FINISHED, GameStatus.ABORTED):
+        raise HTTPException(400, "final comment only after the game has ended")
+    if not body.final and body.ply > g.ply:
+        raise HTTPException(400, f"ply {body.ply} is beyond the game (ply {g.ply})")
+    return asdict(unwrap(await svc.post_comment(gid, body.ply, body.text, body.final)))
 
 
 @router.get("/games/{gid}/replay", summary="Moves and comments per ply")
