@@ -2,7 +2,7 @@
 
 ## Prerequisites and startup
 
-Install Python 3.12+, `uv`, and NATS Server. Use the existing NATS installation;
+Install Python 3.14+, `uv`, and NATS Server. Use the existing NATS installation;
 JetStream must be enabled. For example, if no NATS server is already running,
 start one in a separate terminal with a persistent data directory:
 

@@ -1,7 +1,7 @@
 # mychess
 
 A local chess proof of concept for human and LLM players, with a web board,
-chat, commentary and replay. It requires Python 3.12+, `uv` and a NATS server
+chat, commentary and replay. It requires Python 3.14+, `uv` and a NATS server
 with JetStream enabled.
 
 - [Running and configuration](docs/running.md)
