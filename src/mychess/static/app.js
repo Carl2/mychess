@@ -147,7 +147,8 @@ async function lobby() {
       <div class="flex items-center gap-2 bg-slate-700 rounded p-2">
         <span class="flex-1">${esc(g.white || "?")} vs ${esc(g.black || "?")} · ${esc(g.config.preset)}${g.config.increment ? "+" + g.config.increment : ""} · <i>${esc(g.status)}</i>${agentMark(g)}</span>
         ${g.status === "waiting" ? `<a class="btn" href="#/game/${g.id}">Join</a>` : ""}
-        ${g.status === "active" ? `<a class="btn" href="#/watch/${g.id}">Watch</a>` : ""}
+        ${g.status === "active" && me() && (g.white === me() || g.black === me()) ? `<a class="btn" href="#/game/${g.id}">Play</a>` : ""}
+        ${g.status === "active" ? `<a class="btn sec" href="#/watch/${g.id}">Watch</a>` : ""}
         <a class="btn sec" href="#/replay/${g.id}">Replay</a>
         <button class="btn sec" data-del="${g.id}" data-status="${g.status}" title="Delete this game">✕</button></div>`).join("") : "<i>no games yet</i>";
     document.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => {
@@ -344,7 +345,8 @@ async function replayView(id) {
      <div class="mt-2 space-x-1"><button class="btn sec" id="first">⏮</button><button class="btn sec" id="prev">◀</button>
       <button class="btn" id="play">▶ Play</button><button class="btn sec" id="next">▶</button><button class="btn sec" id="lastb">⏭</button>
       <span id="pos" class="ml-2 text-sm"></span></div>
-     <div id="info" class="text-sm mt-1"></div></div>
+     <div id="info" class="text-sm mt-1"></div>
+     <div class="mt-2"><a class="btn sec" href="#/${me() && (r.game.white === me() || r.game.black === me()) ? "game" : "watch"}/${id}">Back to game</a></div></div>
     <div class="flex flex-col bg-slate-800 rounded p-2 h-[520px] w-full md:w-80">
       <div class="font-semibold">Moves</div><div id="moves" class="text-sm mb-2 max-h-40 overflow-y-auto"></div>
       <div class="font-semibold">Commentary for this move</div><div id="cmt" class="flex-1 overflow-y-auto text-sm text-amber-300 italic"></div>
