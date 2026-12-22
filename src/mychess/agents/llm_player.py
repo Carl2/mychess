@@ -1,6 +1,8 @@
 """LLM chess player: a normal API client. Plays until the game is over."""
 from __future__ import annotations
 
+import asyncio
+import logging
 from typing import AsyncIterator, Callable
 
 from pymonad.maybe import Just, Maybe
@@ -9,7 +11,12 @@ from mychess.config import LlmProfile
 from .client import Api
 from .llm import complete, find_move
 
+log = logging.getLogger(__name__)
+
 MAX_ATTEMPTS = 3
+MAX_TURN_TRIES = 10     # whole-turn retries after the LLM found no move
+RETRY_DELAY = 5.0       # seconds between those retries
+NO_MOVE = "no move: "   # prefix of the (retryable) failure when the LLM gave no usable move
 SYSTEM = ("You are a chess player. Reply with exactly one move from the legal "
           "moves list, in UCI (e.g. e2e4) or SAN, optionally followed by a short remark.")
 
@@ -67,8 +74,35 @@ async def play_turn(api: Api, llm: Callable, gid: str, name: str, g: dict) -> Ma
             await api.chat(gid, name, reply[:300])
             return Just(r.value["game"])
         llm_err = r.value
-    await api.chat(gid, name, f"I could not find a move ({llm_err}); giving up.")
-    return Maybe(f"{name}: giving up: {llm_err}", False)
+    return Maybe(f"{NO_MOVE}{name}: {llm_err}", False)
+
+
+async def play_with_retry(api: Api, llm: Callable, gid: str, name: str, g: dict,
+                          report: Callable[[str | None], None] | None = None,
+                          tries: int = MAX_TURN_TRIES, delay: float = RETRY_DELAY) -> Maybe:
+    """play_turn, but when the LLM finds no move wait a little and ask again (the
+    game clock keeps running). Stops early if the game is over or it is no longer our
+    turn. API errors are not retried. `report(msg)` gets the last failure, None on success."""
+    r = Maybe("no tries", False)
+    for n in range(tries):
+        r = await play_turn(api, llm, gid, name, g)
+        if r.is_just() or not r.value.startswith(NO_MOVE):
+            if report:
+                report(None)
+            return r
+        log.warning("%s (try %d/%d)", r.value, n + 1, tries)
+        if report:
+            report(r.value[len(NO_MOVE):])
+        if n == tries - 1:
+            break
+        await asyncio.sleep(delay)
+        ng = await api.game(gid)
+        if ng.is_nothing():
+            return ng
+        g = ng.value
+        if g["status"] != "active":
+            return Just(g)
+    return Maybe(f"giving up after {tries} tries: {r.value[len(NO_MOVE):]}", False)
 
 
 def _over(g: dict) -> bool:
@@ -76,7 +110,8 @@ def _over(g: dict) -> bool:
 
 
 async def run(api: Api, llm: Callable, events: AsyncIterator[dict],
-              gid: str, name: str) -> Maybe:
+              gid: str, name: str, report: Callable[[str | None], None] | None = None,
+              retry_delay: float = RETRY_DELAY) -> Maybe:
     """Join if needed, play on every event. Just(final game) or failed Maybe."""
     g = await api.game(gid)
     if g.is_nothing():
@@ -88,7 +123,7 @@ async def run(api: Api, llm: Callable, events: AsyncIterator[dict],
             return j
         g = j.value
     if g["status"] == "active":
-        r = await play_turn(api, llm, gid, name, g)
+        r = await play_with_retry(api, llm, gid, name, g, report, delay=retry_delay)
         if r.is_nothing():
             return r
     async for ev in events:
@@ -101,7 +136,7 @@ async def run(api: Api, llm: Callable, events: AsyncIterator[dict],
         if _over(g):
             return Just(g)
         if g["status"] == "active":
-            r = await play_turn(api, llm, gid, name, g)
+            r = await play_with_retry(api, llm, gid, name, g, report, delay=retry_delay)
             if r.is_nothing():
                 return r
     return Just(g)

@@ -15,7 +15,7 @@ disable_thinking = true   # DeepSeek thinking mode can take minutes per move; se
 
 [llm.profiles.local]   # llama-server (llama.cpp), no key needed
 base_url = "http://localhost:8080/v1"
-api_key_env = "LOCAL_LLM_KEY"   # optional; llama-server needs no key
+# api_key_env = "LOCAL_LLM_KEY"   # only if the server wants a key; if set, the app refuses to start this profile without it
 model = "Qwen3.8-27B"
 
 [commentator]

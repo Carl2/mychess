@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+from typing import Literal
 
 import httpx
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -14,6 +15,7 @@ MAX_CHARS = 2000
 
 class TtsReq(BaseModel):
     text: str = Field(min_length=1, max_length=MAX_CHARS)
+    voice: Literal["stella", "tide"] | None = None   # default: [tts] voice_id
 
 
 @router.post("/tts", summary="Synthesize speech (WAV)")
@@ -28,7 +30,7 @@ async def tts(body: TtsReq, request: Request):
     try:
         async with httpx.AsyncClient(transport=transport, timeout=60) as client:
             r = await client.post(cfg.url, headers={"Authorization": f"Bearer {key}"},
-                                  json={"text": body.text, "voice_id": cfg.voice_id, "format": "wav"})
+                                  json={"text": body.text, "voice_id": body.voice or cfg.voice_id, "format": "wav"})
     except httpx.HTTPError as e:
         raise HTTPException(502, f"tts request failed: {e}")
     if r.status_code != 200 or not r.content:

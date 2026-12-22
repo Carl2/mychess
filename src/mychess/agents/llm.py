@@ -46,14 +46,22 @@ async def complete(client: httpx.AsyncClient, profile: LlmProfile, messages: lis
         return Maybe(f"LLM request failed: {e}", False)
 
 
+def _norm(san: str) -> str:
+    """SAN without check/mate/annotation marks; zero castling (0-0) as O-O."""
+    return re.sub(r"[+#!?]", "", san).replace("0", "O")
+
+
 def find_move(reply: str, legal: list[dict]) -> Maybe:
-    """First token of the reply that is a legal move (UCI or SAN) -> Just(uci)."""
+    """First token of the reply that is a legal move (UCI or SAN) -> Just(uci).
+    Check marks and !? annotations are ignored, so 'Bxc4+' matches 'Bxc4'."""
     table = {}
     for m in legal:
         table[m["uci"]] = m["uci"]
-        table.setdefault(m["san"], m["uci"])
-        table.setdefault(m["san"].rstrip("+#"), m["uci"])
-    for tok in re.findall(r"[A-Za-z0-9=+#\-]+", reply):
+        table.setdefault(_norm(m["san"]), m["uci"])
+    for tok in re.findall(r"[A-Za-z0-9=+#!?\-]+", reply):
         if tok in table:
             return Just(table[tok])
+        n = _norm(tok)
+        if n in table:
+            return Just(table[n])
     return Maybe("no legal move found in reply", False)

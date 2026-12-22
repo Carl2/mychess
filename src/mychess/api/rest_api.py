@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field, StringConstraints
 from mychess.domain import (Game, GameStatus, make_config, remaining_ms)
 from mychess.domain.game import _board
 from . import clock_watcher
+from .agents import launch, player_name, resolve
 from .deps import current_player
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -18,11 +19,17 @@ Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 router = APIRouter(prefix="/api")
 
 
+class LlmOpponent(BaseModel):
+    profile: str = ""
+    name: str = ""
+
+
 class CreateGame(BaseModel):
     player: Name
     preset: str | None = None
     increment: int | None = None
     side: str = "white"
+    llm: LlmOpponent | None = None   # the server starts an LLM player that joins the game
 
 
 class JoinReq(BaseModel):
@@ -75,7 +82,16 @@ async def create_game(body: CreateGame, request: Request):
                              d.increment if body.increment is None else body.increment,
                              body.side))
     svc = _svc(request)
-    g = unwrap(await svc.create_game(cfg, current_player(body.player)))
+    creator = current_player(body.player)
+    opponent = None
+    if body.llm is not None:
+        prof = resolve(request, body.llm.profile)
+        opponent = (prof, player_name(body.llm.profile, prof, body.llm.name))
+        if opponent[1] == creator:
+            raise HTTPException(400, f"the LLM needs a name different from yours ('{creator}')")
+    g = unwrap(await svc.create_game(cfg, creator))
+    if opponent is not None:
+        launch(request, g, "player", body.llm.profile, *opponent)
     return game_json(g, svc.now())
 
 
@@ -83,7 +99,8 @@ async def create_game(body: CreateGame, request: Request):
 async def list_games(request: Request, status: str | None = None):
     svc = _svc(request)
     gs = await svc.store.list_games()
-    return [game_json(g, svc.now()) for g in gs if status is None or g.status.value == status]
+    return [game_json(g, svc.now()) | {"agents": request.app.state.agents.list(g.id)}
+            for g in gs if status is None or g.status.value == status]
 
 
 @router.get("/games/{gid}", summary="Get a game")
@@ -101,6 +118,7 @@ async def join_game(gid: str, body: JoinReq, request: Request):
 @router.delete("/games/{gid}", status_code=204, summary="Delete a game and its history")
 async def delete_game(gid: str, request: Request):
     unwrap(await _svc(request).delete_game(gid))
+    await request.app.state.agents.stop_game(gid)
 
 
 @router.post("/games/{gid}/moves", summary="Play a move (UCI or SAN)")

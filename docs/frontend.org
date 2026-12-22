@@ -8,13 +8,17 @@ self-made CSS grid with unicode pieces (no chessground, no build step).
 | =#/game/<id>=   | play (joins a waiting game with your name), board, clocks, chat panel |
 | =#/watch/<id>=  | spectator mode (live via WS, no moves) |
 | =#/replay/<id>= | step through =GET /replay=, per-ply commentary |
+| =#/settings=    | LLM opponent, player name, commentary LLM (or Off), TTS on/off and voice |
 
-Name and TTS toggle live in localStorage (TTS off by default, speaks comments via =POST /api/tts= (DeepSeek TTS), falling back to speechSynthesis).
+Name and settings live in localStorage (=mychess.settings=; TTS off by default, speaks comments via =POST /api/tts= (DeepSeek TTS), falling back to speechSynthesis).
+
+The new game form has an Opponent select (Human or LLM). With LLM the server starts the player (and the commentator unless commentary is Off). The game screen has an agents panel (polled every 3 s): Add LLM opponent while waiting, Restart LLM player if it stopped, commentary start/stop, and a Stop button plus the latest retry error for a running player. The game list marks games with agents (🤖 player, 🎙 commentator) and has a delete button per game and "clear stale".
 
 * Manual test notes
 1. Start nats + =python -m mychess=, open two browsers (names alice, bob).
 2. alice creates a 3 min game; bob opens the game list and Joins. Play moves by clicking; clocks tick.
 3. A third tab on =#/watch/<id>= follows live; chat appears in the panel beside the board.
 4. =POST /api/games/<id>/comments= shows up live as commentary; enable TTS to hear it.
-5. Replay: step with the buttons or click a move; comment of each ply is shown.
+5. Settings: pick an LLM, create a game with Opponent LLM; the LLM joins and answers moves, comments appear (needs the profile's key on the server).
+6. Replay: step with the buttons or click a move; comment of each ply is shown.
 Not tested in a real browser by the developer bot (no browser available).

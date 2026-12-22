@@ -1,14 +1,16 @@
 "use strict";
 const $app = document.getElementById("app");
 const $player = document.getElementById("player");
-const $tts = document.getElementById("tts");
 $player.value = localStorage.getItem("mychess.player") || "";
 $player.onchange = () => localStorage.setItem("mychess.player", $player.value.trim());
-$tts.checked = localStorage.getItem("mychess.tts") === "1";   // off by default
-$tts.onchange = () => {
-  localStorage.setItem("mychess.tts", $tts.checked ? "1" : "0");
-  if (!$tts.checked) stopSpeech();
-};
+
+/* Settings live in the browser (localStorage). llm / commentary are server profile names
+   ("" = the server's default [llm]); commentary "off" = no commentator. */
+const OFF = "off";
+const settings = {llm: "", llmName: "", commentary: "", tts: false, voice: "",
+  ...JSON.parse(localStorage.getItem("mychess.settings") || "{}")};
+if (!localStorage.getItem("mychess.settings") && localStorage.getItem("mychess.tts") === "1") settings.tts = true;
+const saveSettings = () => localStorage.setItem("mychess.settings", JSON.stringify(settings));
 const me = () => $player.value.trim();
 
 const GLYPH = {K:"♔",Q:"♕",R:"♖",B:"♗",N:"♘",P:"♙",k:"♚",q:"♛",r:"♜",b:"♝",n:"♞",p:"♟"};
@@ -24,19 +26,26 @@ async function api(path, method = "GET", body) {
   return data;
 }
 
+let profilesP = null;
+const profiles = () => profilesP || (profilesP = api("/llm-profiles").catch(x => { profilesP = null; throw x; }));
+const profileLabel = p => `${p.name || "default"} — ${p.model}${p.ready ? "" : " (no API key on the server)"}`;
+const profileOptions = (ps, sel, extra = "") =>
+  extra + ps.map(p => `<option value="${esc(p.name)}"${p.name === sel ? " selected" : ""}>${esc(profileLabel(p))}</option>`).join("");
+let flash = "";   // one-off message for the next game screen
+
 let ttsAudio = null, ttsCtl = null;
 function stopSpeech() {
   if (ttsCtl) ttsCtl.abort();
   if (ttsAudio) { ttsAudio.pause(); ttsAudio = null; }
   if (window.speechSynthesis) speechSynthesis.cancel();
 }
-async function speak(text) {
-  if (!$tts.checked) return;
+async function speak(text, force = false) {
+  if (!settings.tts && !force) return;
   stopSpeech();
   const ctl = ttsCtl = new AbortController();
   try {
     const r = await fetch("/api/tts", {method: "POST", signal: ctl.signal,
-      headers: {"Content-Type": "application/json"}, body: JSON.stringify({text})});
+      headers: {"Content-Type": "application/json"}, body: JSON.stringify({text, voice: settings.voice || undefined})});
     if (!r.ok) throw new Error("tts " + r.status);
     const a = ttsAudio = new Audio(URL.createObjectURL(await r.blob()));
     a.onended = () => URL.revokeObjectURL(a.src);
@@ -113,6 +122,7 @@ async function lobby() {
       <select id="preset" class="inp"><option value="3m">3 min</option><option value="10m" selected>10 min</option><option value="1h">1 hour</option><option value="unlimited">Unlimited</option></select></label></div>
     <div><label>Increment (s)<br><input id="inc" type="number" min="0" value="0" class="inp w-24"></label></div>
     <div><label>Side<br><select id="side" class="inp"><option>white</option><option>black</option><option>random</option></select></label></div>
+    <div><label>Opponent<br><select id="opp" class="inp"><option value="human">Human</option><option value="llm">LLM (chosen in Settings)</option></select></label></div>
     <button class="btn">Create game</button><div id="err" class="text-red-400 text-sm"></div>
    </form>
    <div class="bg-slate-800 rounded p-4"><h2 class="text-lg font-semibold mb-2">Games <button id="refresh" class="btn sec text-sm ml-2">refresh</button> <button id="clear" class="btn sec text-sm ml-1" title="Delete all games that are not active">clear stale</button></h2><div id="games" class="space-y-1 text-sm"></div></div>
@@ -121,7 +131,13 @@ async function lobby() {
     e.preventDefault();
     if (!me()) { document.getElementById("err").textContent = "Enter your name first"; return; }
     try {
-      const g = await api("/games", "POST", {player: me(), preset: val("preset"), increment: +val("inc") || 0, side: val("side")});
+      const body = {player: me(), preset: val("preset"), increment: +val("inc") || 0, side: val("side")};
+      if (val("opp") === "llm") body.llm = {profile: settings.llm, name: settings.llmName};
+      const g = await api("/games", "POST", body);
+      if (body.llm && settings.commentary !== OFF) {
+        try { await api(`/games/${g.id}/agents`, "POST", {role: "commentator", profile: settings.commentary}); }
+        catch (x) { flash = "Commentary not started: " + x.message; }
+      }
       location.hash = "#/game/" + g.id;
     } catch (x) { document.getElementById("err").textContent = x.message; }
   };
@@ -129,7 +145,7 @@ async function lobby() {
     const gs = await api("/games");
     document.getElementById("games").innerHTML = gs.length ? gs.map(g => `
       <div class="flex items-center gap-2 bg-slate-700 rounded p-2">
-        <span class="flex-1">${esc(g.white || "?")} vs ${esc(g.black || "?")} · ${esc(g.config.preset)}${g.config.increment ? "+" + g.config.increment : ""} · <i>${esc(g.status)}</i></span>
+        <span class="flex-1">${esc(g.white || "?")} vs ${esc(g.black || "?")} · ${esc(g.config.preset)}${g.config.increment ? "+" + g.config.increment : ""} · <i>${esc(g.status)}</i>${agentMark(g)}</span>
         ${g.status === "waiting" ? `<a class="btn" href="#/game/${g.id}">Join</a>` : ""}
         ${g.status === "active" ? `<a class="btn" href="#/watch/${g.id}">Watch</a>` : ""}
         <a class="btn sec" href="#/replay/${g.id}">Replay</a>
@@ -152,6 +168,10 @@ async function lobby() {
   return () => {};
 }
 const val = id => document.getElementById(id).value;
+const agentMark = g => {
+  const run = (g.agents || []).filter(a => a.state === "running");
+  return run.length ? ` · 🤖 ${run.map(a => a.role === "player" ? esc(a.name) : "🎙").join(", ")}` : "";
+};
 
 /* ---------- web_board (play + spectate) ---------- */
 async function gameView(id, spectate) {
@@ -165,8 +185,10 @@ async function gameView(id, spectate) {
   $app.innerHTML = `<div class="flex flex-col md:flex-row gap-4 items-start">
     <div><div id="top" class="flex justify-between mb-1"></div><div id="board"></div><div id="bot" class="flex justify-between mt-1"></div>
       <div id="info" class="mt-2 text-sm"></div><div id="err" class="text-red-400 text-sm"></div>
-      <div class="mt-2 space-x-2"><button id="resign" class="btn sec">Resign</button><a class="btn sec" href="#/replay/${id}">Replay</a></div></div>
+      <div class="mt-2 space-x-2"><button id="resign" class="btn sec">Resign</button><a class="btn sec" href="#/replay/${id}">Replay</a></div>
+      <div id="agents" class="mt-3 text-sm space-y-1"></div></div>
     ${panelHtml()}</div>`;
+  if (flash) { document.getElementById("err").textContent = flash; flash = ""; }
   const flip = () => iAm() === "black";
   const clockBox = side => {
     const c = g.clock, active = g.status === "active" && c && c.running && c.turn === side;
@@ -192,7 +214,40 @@ async function gameView(id, spectate) {
   async function refresh() {
     g = await api("/games/" + id); recvAt = Date.now();
     legal = myTurn() ? (await api(`/games/${id}/legal-moves`)).moves : [];
-    sel = null; draw();
+    sel = null; draw(); renderAgents();
+  }
+  async function renderAgents() {
+    const box = document.getElementById("agents");
+    if (!box) return;
+    let ags;
+    try { ags = await api(`/games/${id}/agents`); } catch (x) { return; }
+    const over = g.status === "finished" || g.status === "aborted";
+    const pl = ags.find(a => a.role === "player"), cm = ags.find(a => a.role === "commentator");
+    const btn = (act, label) => `<button class="btn sec text-xs ml-2" data-act="${act}">${label}</button>`;
+    const pname = a => `${esc(a.name)} (${esc(a.profile || "default")})`;
+    let h = "";
+    if (pl && pl.state === "running")
+      h += `<div>🤖 ${pname(pl)} ${g.status === "waiting" ? "is joining…" : "is playing"}${pl.error ? ` <span class="text-amber-400">· retrying: ${esc(pl.error)}</span>` : ""}${btn("stop:player", "Stop")}</div>`;
+    else {
+      if (pl) h += `<div class="text-red-400">🤖 ${pname(pl)} ${pl.state}${pl.error ? ": " + esc(pl.error) : ""}</div>`;
+      if (g.status === "waiting" && !pl) h += `<div>${btn("start:player", "Add LLM opponent").replace("ml-2", "")}</div>`;
+      else if (g.status === "active" && pl) h += `<div>${btn("start:player", "Restart LLM player").replace("ml-2", "")}</div>`;
+    }
+    if (!over) h += cm && cm.state === "running"
+      ? `<div>🎙 commentary on (${esc(cm.profile || "default")})${btn("stop:commentator", "Stop")}</div>`
+      : `${cm && cm.state === "failed" ? `<div class="text-red-400">🎙 commentary failed: ${esc(cm.error || "")}</div>` : ""}<div>${btn("start:commentator", "Start commentary").replace("ml-2", "")}</div>`;
+    box.innerHTML = h;
+    box.querySelectorAll("[data-act]").forEach(b => b.onclick = async () => {
+      const [act, role] = b.dataset.act.split(":");
+      try {
+        if (act === "stop") await api(`/games/${id}/agents/${role}`, "DELETE");
+        else await api(`/games/${id}/agents`, "POST", role === "player"
+          ? {role, profile: pl ? pl.profile : settings.llm, name: pl ? pl.name : settings.llmName}
+          : {role, profile: settings.commentary === OFF ? "" : settings.commentary});
+        document.getElementById("err").textContent = "";
+      } catch (x) { document.getElementById("err").textContent = x.message; }
+      renderAgents();
+    });
   }
   async function click(sq) {
     if (!myTurn()) return;
@@ -225,7 +280,7 @@ async function gameView(id, spectate) {
   // history into the log
   api(`/games/${id}/replay`).then(r => {
     r.chat.forEach(logLine);
-    r.plies.forEach(p => p.comments.forEach(c => { const s = $tts.checked; logLine({...c}); }));
+    r.plies.forEach(p => p.comments.forEach(c => logLine({...c})));
   }).catch(() => {});
 
   function connect() {
@@ -244,13 +299,38 @@ async function gameView(id, spectate) {
   if (g.status === "waiting") { /* a status event will arrive when someone joins */ }
   connect();
   timer = setInterval(draw_clocks, 500);
+  const agentTimer = setInterval(renderAgents, 3000);
   function draw_clocks() {
     if (g.status !== "active") return;
     const [t, b] = flip() ? ["white", "black"] : ["black", "white"];
     document.getElementById("top").innerHTML = clockBox(t);
     document.getElementById("bot").innerHTML = clockBox(b);
   }
-  return () => { closed = true; clearInterval(timer); if (ws) ws.close(); };
+  return () => { closed = true; clearInterval(timer); clearInterval(agentTimer); if (ws) ws.close(); };
+}
+
+/* ---------- settings ---------- */
+async function settingsView() {
+  let ps = [], note = "";
+  try { ps = await profiles(); } catch (x) { note = "Could not load LLM profiles: " + x.message; }
+  $app.innerHTML = `<form id="settings" class="bg-slate-800 rounded p-4 space-y-3 max-w-xl" onsubmit="return false">
+    <h2 class="text-lg font-semibold">Settings <span class="text-xs text-slate-400 font-normal">(kept in this browser)</span></h2>
+    <div><label>LLM opponent<br><select id="s-llm" class="inp">${profileOptions(ps, settings.llm)}</select></label></div>
+    <div><label>LLM player name<br><input id="s-name" class="inp" value="${esc(settings.llmName)}" placeholder="default: profile name"></label></div>
+    <div><label>Commentary LLM<br><select id="s-comm" class="inp">${profileOptions(ps, settings.commentary, `<option value="${OFF}"${settings.commentary === OFF ? " selected" : ""}>Off</option>`)}</select></label></div>
+    <div><label><input type="checkbox" id="s-tts"${settings.tts ? " checked" : ""}> Speak commentary aloud (TTS)</label></div>
+    <div><label>Voice<br><select id="s-voice" class="inp"><option value="">server default</option><option>stella</option><option>tide</option></select></label>
+      <button type="button" id="s-test" class="btn sec text-sm ml-2">Test voice</button></div>
+    <div id="s-note" class="text-sm text-slate-400">${esc(note)}</div></form>`;
+  document.getElementById("s-voice").value = settings.voice;
+  const saved = () => { saveSettings(); document.getElementById("s-note").textContent = "saved"; };
+  document.getElementById("s-llm").onchange = e => { settings.llm = e.target.value; saved(); };
+  document.getElementById("s-name").onchange = e => { settings.llmName = e.target.value.trim(); saved(); };
+  document.getElementById("s-comm").onchange = e => { settings.commentary = e.target.value; saved(); };
+  document.getElementById("s-tts").onchange = e => { settings.tts = e.target.checked; if (!settings.tts) stopSpeech(); saved(); };
+  document.getElementById("s-voice").onchange = e => { settings.voice = e.target.value; saved(); };
+  document.getElementById("s-test").onclick = () => speak("Knight to f3, a fine developing move.", true);
+  return () => {};
 }
 
 /* ---------- playback_view ---------- */
@@ -309,6 +389,7 @@ async function route() {
     cleanup = (kind === "game" ? await gameView(id, false)
       : kind === "watch" ? await gameView(id, true)
       : kind === "replay" ? await replayView(id)
+      : kind === "settings" ? await settingsView()
       : await lobby()) || (() => {});
   } catch (x) {
     $app.innerHTML = `<div class="text-red-400">${esc(x.message)}</div><a href="#/" class="underline">back</a>`;

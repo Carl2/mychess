@@ -54,7 +54,7 @@ def test_example_local_profile():
     c = load_config(Path("mychess.example.toml"), env={}).value
     p = c.llm.profiles["local"]
     assert p.base_url == "http://localhost:8080/v1" and p.model == "Qwen3.8-27B"
-    assert p.api_key_env == "LOCAL_LLM_KEY" and p.api_key({}) is None
+    assert p.api_key_env == "" and p.api_key({}) is None   # llama-server needs no key
 
 
 def test_example_file_loads():

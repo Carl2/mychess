@@ -1,3 +1,4 @@
+import os
 import time
 import uuid
 
@@ -10,7 +11,8 @@ from mychess.config import Config, NatsConfig
 from mychess.service import GameService
 from mychess.store import connect, nats_available
 
-CFG = NatsConfig(stream="MYCHESS_API_" + uuid.uuid4().hex[:6])
+CFG = NatsConfig(url=os.environ.get("MYCHESS_TEST_NATS_URL", NatsConfig.url),
+                 stream="MYCHESS_API_" + uuid.uuid4().hex[:6])
 
 
 @pytest.fixture

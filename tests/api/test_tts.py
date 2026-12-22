@@ -48,3 +48,18 @@ def test_upstream_errors(monkeypatch):
     monkeypatch.setenv("DEEPSEEK_API_KEY", "k")
     assert make(lambda r: httpx.Response(503)).post("/api/tts", json={"text": "hi"}).status_code == 502
     assert make(lambda r: httpx.Response(400)).post("/api/tts", json={"text": "hi"}).status_code == 400
+
+
+def test_voice_param(monkeypatch):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "k")
+    seen = []
+
+    def handler(req: httpx.Request):
+        seen.append(req.read().replace(b" ", b""))
+        return httpx.Response(200, content=b"x")
+
+    c = make(handler, voice_id="stella")
+    assert c.post("/api/tts", json={"text": "a", "voice": "tide"}).status_code == 200
+    assert c.post("/api/tts", json={"text": "a"}).status_code == 200
+    assert c.post("/api/tts", json={"text": "a", "voice": "bogus"}).status_code == 422
+    assert b'"voice_id":"tide"' in seen[0] and b'"voice_id":"stella"' in seen[1] and len(seen) == 2

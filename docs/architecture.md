@@ -15,9 +15,15 @@ falling back to `speechSynthesis`.
 
 The game service uses python-chess to validate moves and detect automatic game
 endings. It persists events with NATS JetStream and game snapshots with NATS KV.
-A background watcher checks clocks and first-move deadlines. The independent
-LLM player and commentator processes use REST and WebSocket, and contact an
-OpenAI-compatible chat-completions provider. No agent starts automatically.
+A background watcher checks clocks and first-move deadlines. The LLM player and
+commentator use REST and WebSocket, and contact an OpenAI-compatible
+chat-completions provider. They run either as independent command-line processes
+or as asyncio tasks inside the app, started from the browser through
+`/api/games/{id}/agents`. The in-process `AgentManager`
+(`agents/manager.py`) keeps one player and one commentator per game, records
+their state and errors, and cancels them when a game is deleted or the app shuts
+down; the tasks talk to the app over its own HTTP/WebSocket URL like any other
+client. No agent starts automatically.
 
 ## Storage
 

@@ -71,6 +71,17 @@ def test_find_move_san_and_uci():
     assert find_move("Qh5", LEGAL["moves"]).is_nothing()
 
 
+def test_find_move_ignores_check_marks_and_zero_castling():
+    legal = [{"uci": "c4b5", "san": "Bxb5"}, {"uci": "e1g1", "san": "O-O"},
+             {"uci": "e1c1", "san": "O-O-O+"}, {"uci": "d1h5", "san": "Qh5+"}]
+    assert find_move("Bxb5+", legal).value == "c4b5"      # model added a wrong +
+    assert find_move("Bxb5!?", legal).value == "c4b5"
+    assert find_move("Qh5", legal).value == "d1h5"        # model left the + out
+    assert find_move("0-0", legal).value == "e1g1"
+    assert find_move("0-0-0", legal).value == "e1c1"
+    assert find_move("O-O-O", legal).value == "e1c1"
+
+
 async def test_illegal_move_retry_in_llm():
     calls = []
 
@@ -207,3 +218,48 @@ async def test_ws_events_reconnects():
                 break
     assert [e["type"] for e in got] == ["move", "status", "move"]
     assert got[1]["status"] == "reconnected"
+
+
+async def test_giving_up_posts_no_chat_and_is_retryable():
+    log = []
+    api = api_stub({("GET", "/api/games/g1/legal-moves"): LEGAL}, log)
+    r = await llm_player.play_turn(api, scripted(["x"] * 3), "g1", "w", GAME)
+    assert r.is_nothing() and r.value.startswith(llm_player.NO_MOVE)
+    assert not [k for k, _ in log if k[1].endswith("/chat")]
+
+
+async def test_play_with_retry_keeps_trying_until_a_move_is_found():
+    log, reports = [], []
+    api = api_stub({
+        ("GET", "/api/games/g1/legal-moves"): [LEGAL, LEGAL],
+        ("GET", "/api/games/g1"): GAME,
+        ("POST", "/api/games/g1/moves"): {"game": {**GAME, "moves": ["e4"]}},
+        ("POST", "/api/games/g1/chat"): {}}, log)
+    r = await llm_player.play_with_retry(
+        api, scripted(["x", "y", "z", "e4"]), "g1", "w", GAME, reports.append, delay=0)
+    assert r.is_just()
+    assert reports[0].startswith("w:") and reports[-1] is None
+    assert [b["move"] for k, b in log if k[1].endswith("/moves")] == ["e2e4"]
+
+
+async def test_play_with_retry_gives_up_after_tries():
+    api = api_stub({("GET", "/api/games/g1/legal-moves"): [LEGAL] * 2,
+                    ("GET", "/api/games/g1"): GAME}, [])
+    r = await llm_player.play_with_retry(
+        api, scripted(["x"] * 6), "g1", "w", GAME, tries=2, delay=0)
+    assert r.is_nothing() and r.value.startswith("giving up after 2 tries")
+
+
+async def test_play_with_retry_stops_when_game_is_over():
+    api = api_stub({("GET", "/api/games/g1/legal-moves"): [LEGAL],
+                    ("GET", "/api/games/g1"): {**GAME, "status": "finished"}}, [])
+    r = await llm_player.play_with_retry(
+        api, scripted(["x"] * 3), "g1", "w", GAME, delay=0)
+    assert r.is_just() and r.value["status"] == "finished"
+
+
+async def test_play_with_retry_does_not_retry_api_errors():
+    api = api_stub({("GET", "/api/games/g1/legal-moves"):
+                    httpx.Response(404, json={"detail": "unknown game: g1"})}, [])
+    r = await llm_player.play_with_retry(api, scripted([]), "g1", "w", GAME, delay=0)
+    assert r.is_nothing() and "unknown game" in r.value

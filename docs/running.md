@@ -77,6 +77,31 @@ only the environment variable's name.
 
 ## LLM providers and agents
 
+### From the browser
+
+Open the **Settings** tab (stored in the browser's localStorage) and choose the
+LLM opponent, its player name, the commentary LLM (or Off) and the TTS options.
+Then either:
+
+- create a game in the lobby with **Opponent: LLM**; the server starts the
+  player, which joins, and the commentator unless commentary is off; or
+- open any game and use the agents panel: **Add LLM opponent** while it waits for
+  a player, **Restart LLM player** if it stopped, and the commentary start/stop
+  button. A running agent shows its latest problem (for example a move retry) and
+  a Stop button.
+
+The player and the commentator can use different profiles, for example a local
+model playing and DeepSeek commenting. Agents run inside the app process and use
+the profiles in `mychess.toml`, so the server needs the profile's key exported
+(the Settings list and the API report a profile that lacks it as not ready). A
+profile with `api_key_env = ""`, such as `local`, needs no key. Agents stop when
+the game ends or is deleted; **restarting the app stops all agents**. The API has
+no authentication, so anyone who can reach the server can start agents and use
+your API credit; keep it on a trusted network.
+
+The command-line agents below stay available for running agents outside the
+server.
+
 The default `[llm]` uses `https://api.deepseek.com/v1`, model
 `deepseek-flash`, and reads the key from `DEEPSEEK_API_KEY`. Export the actual
 key in every terminal running a DeepSeek agent, for example securely via your
@@ -124,13 +149,13 @@ uv run python -m mychess.agents player --game GAME_ID --name DeepSeek --config m
 ```
 
 Start the black player first, then white promptly. The agents check the game on
-startup and then react to live move/status events; joining does not emit a
-live event. Creating and joining before starting them avoids a waiting creator
-missing the start. The default 60-second first-move timeout starts at join, so
+startup and then react to live move/status events (joining emits an `active`
+status event). The default 60-second first-move timeout starts at join, so
 increase `[game].first_move_timeout` beforehand if startup or inference takes
 longer. Live subscriptions can still miss events; if play stalls, check the
-snapshot and restart the appropriate agent. Agents retry invalid LLM moves but
-can give up after repeated failures.
+snapshot and restart the appropriate agent. Agents retry invalid LLM moves
+every few seconds (up to 10 tries) before giving up quietly; they no longer post a
+chat message when they fail.
 
 Optionally start the commentator before moves begin, in another terminal:
 
@@ -151,4 +176,7 @@ uv run pytest
 ```
 
 NATS integration tests use `nats://localhost:4222` and skip if it is not
-reachable; they create and remove a test stream and KV bucket.
+reachable; they create and remove a test stream and KV bucket. The test stream
+subscribes to `game.>`, so it fails with "subjects overlap" if the app's stream
+is on the same NATS server; set `MYCHESS_TEST_NATS_URL` to a separate throwaway
+server (for example `nats-server -js -p 4223 -sd /tmp/nats-test`).
